@@ -1,2 +1,66 @@
 # kev-scout
-Self-hosted AI agent for patch triage: ranks CVEs using CISA KEV, EPSS and MITRE ATT&amp;CK.
+ 
+A self-hosted AI agent that answers the question defenders ask every week: **what do I patch first?**
+ 
+Ask in plain English. kev-scout combines three public sources and answers with the CVE and ATT&CK technique IDs it used, so every claim can be checked.
+ 
+> **Status:** work in progress. See [Roadmap](#roadmap) for what exists today.
+ 
+## Motivation
+ 
+Two goals:
+ 
+1. **Learn to ship an AI application the way it is deployed in restricted environments.** Everything runs inside one Kubernetes cluster (model, embeddings, database, app) with no outside API calls, so it can be installed air-gapped from a single bundle.
+2. **Build an agent that can be measured.** KEV and EPSS are structured data, so many questions have one exactly computable right answer. That makes this a good testbed for evaluating answer correctness, tool use, grounding, and resistance to indirect prompt injection.
+The app is deliberately thin. The deployment and the evaluation are the point.
+ 
+## Architecture
+ 
+```mermaid
+flowchart LR
+    U[User] -->|question| API[FastAPI app<br/>agent loop]
+    API -->|chat + embeddings| OL[Ollama<br/>local LLM]
+    API -->|SQL + vector search| PG[(Postgres<br/>+ pgvector)]
+    ING[Ingest Job] -->|load + embed| PG
+    ING -.->|embeddings| OL
+    D[KEV / EPSS / ATT&CK<br/>snapshots] --> ING
+```
+ 
+| Component | Role |
+| --- | --- |
+| **FastAPI app** | `/ask` runs a single LLM loop with three tools; `/healthz` and `/readyz` for probes |
+| **Ollama** | Serves a small chat model and `nomic-embed-text`, in-cluster |
+| **Postgres + pgvector** | Holds KEV and EPSS as tables and ATT&CK/KEV text as embeddings |
+| **Ingest Job** | One-off, idempotent load of the data snapshots |
+ 
+Agent tools:
+ 
+- `filter_kev`: structured filter by vendor, product, and date
+- `epss_score`: exploit-probability lookup by CVE ID
+- `search_docs`: semantic search over KEV descriptions and ATT&CK techniques
+## Data sources
+ 
+| Source | What it provides |
+| --- | --- |
+| [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | Vulnerabilities confirmed exploited in the wild |
+| [FIRST EPSS](https://www.first.org/epss/) | Daily probability a CVE is exploited in the next 30 days |
+| [MITRE ATT&CK](https://attack.mitre.org/) | Adversary tactics and techniques (Enterprise, STIX 2.1) |
+ 
+Snapshots are not committed. `scripts/fetch-data.sh` downloads them into `data/raw/`.
+ 
+## Roadmap
+ 
+- [ ] App and ingest running under `docker compose`
+- [ ] Helm chart, installable on minikube
+- [ ] CI/CD on GitHub Actions with keyless auth to GCP
+- [ ] Air-gapped profile: install bundle, images by digest, default-deny NetworkPolicy
+- [ ] Same chart on GKE Autopilot
+- [ ] Evaluation suite, including indirect prompt-injection tests
+
+## Limitations
+ 
+A learning project, not a production tool. It uses small local models and point-in-time data snapshots. Do not base patching decisions on its output.
+ 
+## License and attribution
+ 
+Code is MIT licensed. This project uses data from the CISA KEV catalog and FIRST EPSS, and MITRE ATT&CK®. ATT&CK is a registered trademark of The MITRE Corporation; see each source for its terms of use.
