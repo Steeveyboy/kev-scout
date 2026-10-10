@@ -1,0 +1,8 @@
+[project]
+name = "kev-scout"
+version = "0.1.0"
+description = "Self-hosted AI agent for vulnerability prioritisation over KEV, EPSS, and ATT&CK"
+requires-python = ">=3.12"
+dependencies = [
+    "psycopg[binary]>=3.2",
+]

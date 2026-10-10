@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Data snapshots (downloaded by scripts/fetch-data.sh)
+data/raw/**
+!data/raw/*/
+!data/raw/**/.gitkeep
