@@ -1,0 +1,51 @@
+# Ingestion plan
+
+How KEV, EPSS, and ATT&CK data gets into Postgres for kev-scout.
+
+## Flow
+
+1. `scripts/fetch-data.sh` downloads the current snapshots into `data/raw/` (gitignored).
+2. `scripts/ingest.py` reads those local files and loads them into Postgres.
+3. `scripts/embed.py` embeds KEV and ATT&CK text from those tables into `documents` using local Ollama (`nomic-embed-text`).
+
+Fetch and load are separate so the load step needs no network access, which is what the air-gapped profile requires.
+
+| Source | URL | Local file |
+| --- | --- | --- |
+| CISA KEV | `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` | `data/raw/kev/known_exploited_vulnerabilities.json` |
+| FIRST EPSS | `https://epss.empiricalsecurity.com/epss_scores-current.csv.gz` | `data/raw/epss/epss_scores-current.csv.gz` |
+| MITRE ATT&CK (Enterprise, STIX 2.1) | `https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json` | `data/raw/mitre/enterprise-attack.json` |
+
+## Running it
+
+Requires the pgvector container (`pgv`, port 5433), local Ollama with `nomic-embed-text`, and a `.env` with `DATABASE_URL` (and optionally `OLLAMA_URL`, see `.env.example`).
+
+```bash
+./scripts/fetch-data.sh
+uv run --env-file .env scripts/ingest.py
+uv run --env-file .env scripts/embed.py
+```
+
+## Tables
+
+| Table | Key | Columns |
+| --- | --- | --- |
+| `kev` | `cve_id` | `vendor_project`, `product`, `vulnerability_name`, `short_description`, `required_action`, `date_added`, `due_date`, `ransomware_use`, `cwes[]`, `notes` |
+| `epss` | `cve_id` | `epss`, `percentile`, `score_date`, `model_version` |
+| `attack_techniques` | `technique_id` | `name`, `description`, `tactics[]`, `platforms[]`, `is_subtechnique`, `parent_id`, `url` |
+| `documents` | `(source, source_id)` | `content`, `content_hash`, `embedding vector(768)`, `updated_at` |
+
+`kev` joins to `epss` on `cve_id`. `documents.source` is `kev` or `attack`, and `source_id` is the CVE or technique ID. Indexes: `kev (date_added)`, `kev (lower(vendor_project))`, and HNSW cosine on `documents (embedding)`.
+
+## Design decisions
+
+- **Idempotent by replacement.** Each run truncates and reloads all three tables in one transaction, so a failed run leaves the previous data in place and re-running never duplicates rows.
+- **Schema lives in the script.** `ingest.py` runs `CREATE TABLE IF NOT EXISTS`, so there is no separate migration step.
+- **EPSS uses `COPY`.** It is about 385k rows; KEV and ATT&CK are small enough for plain inserts.
+- **EPSS metadata is kept per row.** `score_date` and `model_version` come from the comment line at the top of the CSV.
+- **Embeddings are upserted, not reloaded.** `content` is the name plus description; its sha256 is stored, and only new or changed rows are sent to Ollama. Each batch commits, so an interrupted run resumes where it stopped. Rows removed from the source are left in `documents`.
+- **ATT&CK is techniques only.** Only `attack-pattern` objects are loaded; revoked and deprecated ones are skipped. Groups, software, and mitigations are not loaded.
+
+## Not built yet
+
+- **Containerised ingest.** The script runs from the host with `uv`; it is not yet a `docker compose` service or Kubernetes Job.
