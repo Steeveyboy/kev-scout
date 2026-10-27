@@ -1,0 +1,90 @@
+# Full stack: Postgres + pgvector, Ollama, a one-off ingest job, and the API.
+#
+#   ./scripts/fetch-data.sh      # snapshots into data/raw/ (needs internet)
+#   docker compose up --build
+#
+# Needs POSTGRES_PASSWORD in .env. Ports are chosen to avoid a host Ollama
+# on 11434 and an existing Postgres on 5433.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "5434:5432"  # for pgAdmin / psql from the host
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ollama:
+    image: ollama/ollama:0.30.8
+    # Not published to the host; only the other services talk to it.
+    volumes:
+      - ollama:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Downloads the models into the ollama volume. Only needs internet the first time.
+  ollama-pull:
+    image: ollama/ollama:0.30.8
+    environment:
+      OLLAMA_HOST: ollama:11434
+    entrypoint: ["sh", "-c", "ollama pull nomic-embed-text && ollama pull ${CHAT_MODEL:-qwen3.5:4b}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+  # Loads data/raw/ into Postgres, then embeds new or changed text. Safe to re-run.
+  ingest:
+    build: .
+    image: kev-scout:local
+    pull_policy: build  # local image, never pull from a registry
+    command: ["sh", "-c", "python scripts/ingest.py && python scripts/embed.py"]
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
+      OLLAMA_URL: http://ollama:11434
+    volumes:
+      - ./data/raw:/app/data/raw:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
+
+  app:
+    build: .
+    image: kev-scout:local  # same image as ingest, different command
+    pull_policy: build
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
+      OLLAMA_URL: http://ollama:11434
+      CHAT_MODEL: ${CHAT_MODEL:-qwen3.5:4b}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      ingest:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  ollama:
