@@ -82,6 +82,8 @@ services:
       timeout: 5s
       retries: 6
     depends_on:
+      ollama-pull:
+        condition: service_completed_successfully
       ingest:
         condition: service_completed_successfully
 
