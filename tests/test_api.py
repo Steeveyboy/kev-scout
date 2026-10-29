@@ -45,3 +45,10 @@ def test_ask_rejects_empty_question(client):
 
 def test_ask_rejects_missing_question(client):
     assert client.post("/ask", json={}).status_code == 422
+
+
+def test_index_serves_page(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "kev-scout" in response.text

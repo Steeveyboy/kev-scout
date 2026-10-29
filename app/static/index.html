@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kev-scout</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
+    --border: #e2e2dc; --accent: #b4441f; --code: #f0efe9; --error: #a61b1b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
+      --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  form { display: flex; gap: 8px; }
+  textarea {
+    flex: 1; resize: vertical; min-height: 48px; padding: 12px;
+    font: inherit; color: inherit; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 8px;
+  }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button {
+    padding: 0 20px; font: inherit; font-weight: 600; cursor: pointer;
+    color: #fff; background: var(--accent); border: 0; border-radius: 8px;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  .examples { margin: 10px 0 28px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .examples button {
+    padding: 4px 10px; font-size: .85rem; font-weight: 400;
+    color: var(--muted); background: transparent; border: 1px solid var(--border);
+  }
+  .examples button:hover { color: var(--text); border-color: var(--muted); }
+  #status { color: var(--muted); font-size: .9rem; min-height: 1.4em; }
+  #status.error { color: var(--error); }
+  #tools:empty { display: none; }
+  #tools { margin: 12px 0; display: flex; flex-direction: column; gap: 6px; }
+  details {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    font-size: .9rem;
+  }
+  summary { padding: 8px 12px; cursor: pointer; }
+  summary code { font-weight: 600; }
+  summary .args { color: var(--muted); }
+  details pre {
+    margin: 0; padding: 12px; max-height: 320px; overflow: auto;
+    background: var(--code); border-top: 1px solid var(--border);
+    font-size: .8rem; border-radius: 0 0 8px 8px;
+  }
+  #answer {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 4px 18px;
+  }
+  #answer:empty { display: none; }
+  #answer a { color: var(--accent); }
+  code { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  footer { margin-top: 40px; color: var(--muted); font-size: .8rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>kev-scout <span>&#9679;</span></h1>
+  <p class="sub">What do I patch first? Answers cite the CVE and ATT&amp;CK IDs they used.</p>
+
+  <form id="form">
+    <textarea id="question" rows="2" maxlength="2000" required
+      placeholder="e.g. Which Ivanti vulnerabilities were added to KEV in 2026?"></textarea>
+    <button id="submit" type="submit">Ask</button>
+  </form>
+  <div class="examples" id="examples">
+    <button type="button">What is the EPSS score for CVE-2021-44228?</button>
+    <button type="button">Which Microsoft KEVs were added since 2026-09-01?</button>
+    <button type="button">Which ATT&amp;CK techniques relate to dumping credentials?</button>
+  </div>
+
+  <div id="status"></div>
+  <div id="tools"></div>
+  <div id="answer"></div>
+
+  <footer>Small local model over point-in-time data. Check every claim before acting on it.</footer>
+</main>
+
+<script>
+const form = document.getElementById("form");
+const questionEl = document.getElementById("question");
+const submitEl = document.getElementById("submit");
+const statusEl = document.getElementById("status");
+const toolsEl = document.getElementById("tools");
+const answerEl = document.getElementById("answer");
+
+// Each tool call gets a row; the result fills in when it arrives.
+let toolRows = [];
+let answerText = "";
+
+document.getElementById("examples").addEventListener("click", (e) => {
+  if (e.target.tagName !== "BUTTON") return;
+  questionEl.value = e.target.textContent;
+  form.requestSubmit();
+});
+
+questionEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+});
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const question = questionEl.value.trim();
+  if (!question) return;
+
+  toolRows = [];
+  answerText = "";
+  toolsEl.replaceChildren();
+  answerEl.replaceChildren();
+  setStatus("Thinking…");
+  submitEl.disabled = true;
+
+  try {
+    await askStream(question);
+  } catch (err) {
+    setStatus(err.message, true);
+  } finally {
+    submitEl.disabled = false;
+  }
+});
+
+// Streams events from /ask/stream. Falls back to /ask if the stream endpoint
+// does not exist yet.
+async function askStream(question) {
+  const body = JSON.stringify({ question });
+  const headers = { "Content-Type": "application/json" };
+
+  const res = await fetch("/ask/stream", { method: "POST", headers, body });
+  if (res.status === 404) return askOnce(question);
+  if (!res.ok) throw new Error(await errorText(res));
+
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    // Server-sent events are separated by a blank line.
+    let split;
+    while ((split = buffer.indexOf("\n\n")) !== -1) {
+      const raw = buffer.slice(0, split);
+      buffer = buffer.slice(split + 2);
+      handleEvent(parseEvent(raw));
+    }
+  }
+}
+
+async function askOnce(question) {
+  const res = await fetch("/ask", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question }),
+  });
+  if (!res.ok) throw new Error(await errorText(res));
+  const data = await res.json();
+  for (const call of data.tool_calls) {
+    handleEvent({ event: "tool_call", data: { tool: call.tool, arguments: call.arguments } });
+    handleEvent({ event: "tool_result", data: { tool: call.tool, result: call.result } });
+  }
+  handleEvent({ event: "token", data: { text: data.answer } });
+  handleEvent({ event: "done", data });
+}
+
+function parseEvent(raw) {
+  let event = "message";
+  const dataLines = [];
+  for (const line of raw.split("\n")) {
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+  }
+  return { event, data: JSON.parse(dataLines.join("\n") || "{}") };
+}
+
+function handleEvent({ event, data }) {
+  if (event === "tool_call") {
+    setStatus(`Running ${data.tool}…`);
+    toolRows.push(addToolRow(data.tool, data.arguments));
+  } else if (event === "tool_result") {
+    const row = toolRows.findLast((r) => r.tool === data.tool && !r.done);
+    if (row) {
+      row.pre.textContent = JSON.stringify(data.result, null, 2);
+      row.done = true;
+    }
+    setStatus("Thinking…");
+  } else if (event === "token") {
+    answerText += data.text;
+    answerEl.innerHTML = renderMarkdown(answerText);
+    setStatus("Answering…");
+  } else if (event === "done") {
+    setStatus("");
+  } else if (event === "error") {
+    throw new Error(data.message || "something went wrong");
+  }
+}
+
+function addToolRow(tool, args) {
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  const name = document.createElement("code");
+  name.textContent = tool;
+  const argSpan = document.createElement("span");
+  argSpan.className = "args";
+  argSpan.textContent = " " + JSON.stringify(args);
+  summary.append(name, argSpan);
+  const pre = document.createElement("pre");
+  pre.textContent = "waiting for result…";
+  details.append(summary, pre);
+  toolsEl.append(details);
+  return { tool, pre, done: false };
+}
+
+function setStatus(text, isError = false) {
+  statusEl.textContent = text;
+  statusEl.className = isError ? "error" : "";
+}
+
+async function errorText(res) {
+  try {
+    const body = await res.json();
+    return `Error ${res.status}: ${JSON.stringify(body.detail ?? body)}`;
+  } catch {
+    return `Error ${res.status}`;
+  }
+}
+
+// Minimal markdown: paragraphs, bullet lists, **bold**, `code`, plus links
+// for CVE and ATT&CK IDs. Everything is HTML-escaped first, because the answer
+// can echo text from the data sources and must never run as HTML.
+function renderMarkdown(text) {
+  const escape = (s) => s.replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+  ));
+  const inline = (s) => escape(s)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\b(CVE-\d{4}-\d{4,})\b/g,
+      '<a href="https://nvd.nist.gov/vuln/detail/$1" target="_blank" rel="noopener">$1</a>')
+    .replace(/\b(T\d{4})(?:\.(\d{3}))?\b/g, (m, base, sub) =>
+      `<a href="https://attack.mitre.org/techniques/${base}${sub ? "/" + sub : ""}/" target="_blank" rel="noopener">${m}</a>`);
+
+  const html = [];
+  let list = null;
+  for (const line of text.split("\n")) {
+    const item = line.match(/^\s*[*-]\s+(.*)$/);
+    if (item) {
+      if (!list) { list = []; }
+      list.push(`<li>${inline(item[1])}</li>`);
+      continue;
+    }
+    if (list) { html.push(`<ul>${list.join("")}</ul>`); list = null; }
+    if (line.trim()) html.push(`<p>${inline(line)}</p>`);
+  }
+  if (list) html.push(`<ul>${list.join("")}</ul>`);
+  return html.join("");
+}
+</script>
+</body>
+</html>

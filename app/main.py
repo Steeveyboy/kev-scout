@@ -8,8 +8,10 @@ import os
 import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
@@ -58,6 +60,14 @@ def ask_endpoint(request: AskRequest) -> AskResponse:
             return ask(conn, request.question)
     except urllib.error.URLError as e:
         raise HTTPException(502, f"model server unavailable: {e.reason}")
+
+
+INDEX_HTML = Path(__file__).parent / "static" / "index.html"
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(INDEX_HTML)
 
 
 @app.get("/healthz")
