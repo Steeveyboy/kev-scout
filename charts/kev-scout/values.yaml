@@ -1,0 +1,28 @@
+# Defaults for kev-scout. Environment-specific settings go in values-<env>.yaml:
+#   helm upgrade --install kev-scout charts/kev-scout -f charts/kev-scout/values-dev.yaml
+
+# Used by the name helpers in _helpers.tpl.
+nameOverride: ""
+fullnameOverride: ""
+
+# The API and the ingest CronJob share this image.
+image:
+  repository: kev-scout-app
+  tag: "latest"
+  pullPolicy: IfNotPresent
+
+chatModel: "qwen3.5:4b"
+
+# Required. Set it per environment; never commit a real password.
+postgresPassword: ""
+
+ollama:
+  image:
+    repository: ollama/ollama   # official image from Docker Hub
+    pullPolicy: IfNotPresent    # download once, then reuse
+    tag: "0.30.8"               # same version as compose.yaml
+  embedModel: "nomic-embed-text"
+  storage: 10Gi                 # models are ~3.5 GB; leave room
+
+ingest:
+  schedule: "0 3 * * *"         # daily at 03:00 UTC (minute hour day month weekday)

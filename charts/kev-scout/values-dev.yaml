@@ -1,0 +1,10 @@
+# Local minikube. Only what differs from values.yaml goes here.
+#   helm upgrade --install kev-scout charts/kev-scout -f charts/kev-scout/values-dev.yaml
+
+image:
+  tag: dev
+  pullPolicy: Never   # built with `minikube image build`; never pull from a registry
+
+# Must match the password the database was first created with.
+# Changing it here does not change it inside an existing database.
+postgresPassword: "CHANGEME"
