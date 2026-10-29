@@ -1,0 +1,64 @@
+# Loads KEV, EPSS, and ATT&CK data into Postgres, then embeds it. Same job as `ingest` in compose.yaml.
+# Runs on a schedule because KEV and EPSS publish new data daily.
+# Run it now:  kubectl create job --from=cronjob/ingest ingest-now
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ingest
+spec:
+  schedule: {{ .Values.ingest.schedule | quote }}   # cron format, in the cluster's time zone (UTC on minikube)
+  concurrencyPolicy: Forbid          # skip a run if the previous one is still going
+  successfulJobsHistoryLimit: 1      # keep the last good run so you can read its logs
+  failedJobsHistoryLimit: 3          # keep a few failed runs for debugging
+  jobTemplate:                       # everything below is a normal Job spec
+    spec:
+      backoffLimit: 6
+      template:
+        spec:
+          restartPolicy: OnFailure
+          volumes:
+            - name: raw-data
+              emptyDir: {}                     # empty shared folder, deleted when the pod ends
+
+          initContainers:                      # run in order, each must succeed before the next starts
+            - name: wait-for-postgres
+              image: pgvector/pgvector:pg17    # reuse the Postgres image just for its pg_isready tool
+              command: ["sh", "-c", "until pg_isready -h postgres -U postgres; do echo waiting for postgres; sleep 2; done"]
+
+            - name: fetch-data                 # the same downloads as scripts/fetch-data.sh
+              image: curlimages/curl:8.11.1
+              workingDir: /data/raw
+              command:
+                - sh
+                - -c
+                - |
+                  set -e
+                  curl -fsSL --create-dirs -o kev/known_exploited_vulnerabilities.json https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+                  curl -fsSL --create-dirs -o epss/epss_scores-current.csv.gz https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
+                  curl -fsSL --create-dirs -o mitre/enterprise-attack.json https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json
+                  # curl runs as a different user than the app, and creates folders only it can open.
+                  # Open up just these three; the shared folder itself is owned by root and can't be changed.
+                  chmod -R a+rX kev epss mitre
+                  ls -lR
+              volumeMounts:
+                - name: raw-data
+                  mountPath: /data/raw         # the downloads land in the shared folder...
+
+          containers:
+            - name: ingest
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"   # same image as the app
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["sh", "-c", "python scripts/ingest.py && python scripts/embed.py"]
+              env:
+                - name: POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres
+                      key: password
+                - name: DATABASE_URL
+                  value: "postgresql://postgres:$(POSTGRES_PASSWORD)@postgres:5432/postgres"
+                - name: OLLAMA_URL
+                  value: "http://ollama:11434"
+              volumeMounts:
+                - name: raw-data
+                  mountPath: /app/data/raw     # ...and the ingest container finds them where ingest.py expects

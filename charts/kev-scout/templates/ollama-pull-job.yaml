@@ -1,0 +1,22 @@
+# Downloads the models into Ollama, then exits. Same job as ollama-pull in compose.yaml.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ollama-pull
+spec:
+  backoffLimit: 10                # retry up to 10 times (e.g. while Ollama is still starting)
+  ttlSecondsAfterFinished: 300    # delete the finished Job after 5 min so the next helm upgrade can run it again
+  template:
+    spec:
+      restartPolicy: OnFailure    # Jobs must use OnFailure or Never; a Job never restarts once it succeeds
+      containers:
+        - name: pull
+          image: "{{ .Values.ollama.image.repository }}:{{ .Values.ollama.image.tag }}"
+          imagePullPolicy: {{ .Values.ollama.image.pullPolicy }}
+          env:
+            - name: OLLAMA_HOST   # tells the ollama CLI to talk to the server through its Service
+              value: "ollama:11434"
+          command:
+            - sh
+            - -c
+            - ollama pull {{ .Values.ollama.embedModel }} && ollama pull {{ .Values.chatModel }}
