@@ -2,17 +2,19 @@
 #   make setup     once: Python deps + data snapshots
 #   make run       Postgres up, then the web app at http://localhost:8000
 #
-# Needs a .env (cp .env.example .env) and Ollama on the host with
-# nomic-embed-text (and the chat model, unless LLM_API_ENDPOINT points elsewhere).
+# Needs a .env (cp .env.example .env). Chat and embeddings go to the
+# endpoints in .env: a host Ollama by default, or any OpenAI-compatible API.
+#
+#   make cloud-db  tunnel to the GKE database (docs/gke-deploy.md, step 6)
 
 # Must match the password in DATABASE_URL in .env.
 PG_PASSWORD ?= CHANGEME
 UV := uv run --env-file .env
 
-.PHONY: help setup db data ingest run test
+.PHONY: help setup db data ingest run test cloud-db
 
 help:   ## list targets
-	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
 
 setup: .env data   ## install Python deps and download data snapshots
 	uv sync
@@ -32,7 +34,7 @@ ingest: .env db   ## load the snapshots into Postgres and embed new text
 run: .env db   ## start the web app with auto-reload (http://localhost:8000)
 	$(UV) uvicorn app.main:app --reload
 
-test: .env db   ## run the tests (need Postgres + Ollama)
+test: .env db   ## run the tests (need Postgres + the model APIs)
 	$(UV) pytest -q
 
 .env:
