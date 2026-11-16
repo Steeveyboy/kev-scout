@@ -38,10 +38,11 @@ cp .env.example .env          # then set the passwords in .env
 | Variable | Used by | Notes |
 | --- | --- | --- |
 | `DATABASE_URL` | Way A | Points at the `pgv` container on port 5433 |
-| `OLLAMA_URL` | Way A | Host Ollama for embeddings, default `http://localhost:11434` |
-| `LLM_API_ENDPOINT` | A, B | OpenAI-compatible base URL for chat; default is Ollama's `/v1` |
+| `LLM_API_ENDPOINT` | A, B | OpenAI-compatible base URL for chat; default is the host Ollama's `/v1` |
 | `LLM_API_KEY` | A, B | Only for an external chat API |
 | `CHAT_MODEL` | All | Default `qwen3.5:4b`; must support tool calls |
+| `EMBED_API_ENDPOINT`, `EMBED_API_KEY` | Way A | OpenAI-compatible base URL for embeddings; empty = same as chat |
+| `EMBED_MODEL`, `EMBED_DIM` | Way A | Default `nomic-embed-text`, 768. After a change, run `embed.py --rebuild` |
 | `POSTGRES_PASSWORD` | Way B | Fixed once the compose database volume exists |
 
 ---
@@ -70,7 +71,7 @@ docker start pgv                                    # if it is stopped
 uv run --env-file .env scripts/ingest.py            # load snapshots (replaces tables)
 uv run --env-file .env scripts/embed.py             # embed new or changed text only
 
-uv run --env-file .env pytest -q                    # tests (need Postgres + Ollama)
+uv run --env-file .env pytest -q                    # tests (need Postgres + the model APIs)
 
 uv run --env-file .env python -m app.agent "What is the EPSS score for CVE-2021-44228?"
 uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost:8000, API docs at /docs

@@ -8,21 +8,35 @@ Run after ingest.py:
 
     uv run --env-file .env scripts/ingest.py
     uv run --env-file .env scripts/embed.py
+
+After changing EMBED_MODEL, the stored vectors no longer match new queries.
+Drop and re-embed everything (the documents table is derived data):
+
+    uv run --env-file .env scripts/embed.py --rebuild
 """
 
 import hashlib
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 
 import psycopg
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
-MODEL = "nomic-embed-text"
+# Same settings as app/tools.py: any OpenAI-compatible base URL (before /embeddings),
+# defaulting to the chat endpoint and key.
+EMBED_API_ENDPOINT = (
+    os.environ.get("EMBED_API_ENDPOINT")
+    or os.environ.get("LLM_API_ENDPOINT", "http://localhost:11434/v1")
+).rstrip("/")
+EMBED_API_KEY = os.environ.get("EMBED_API_KEY") or os.environ.get("LLM_API_KEY", "")
+MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
+DIM = int(os.environ.get("EMBED_DIM", "768"))  # vector length the model returns
 BATCH_SIZE = 64
 
-SCHEMA = """
+# pgvector's HNSW index supports up to 2000 dimensions.
+SCHEMA = f"""
 CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE IF NOT EXISTS documents (
@@ -30,7 +44,7 @@ CREATE TABLE IF NOT EXISTS documents (
     source_id    text NOT NULL,
     content      text NOT NULL,
     content_hash text NOT NULL,
-    embedding    vector(768) NOT NULL,
+    embedding    vector({DIM}) NOT NULL,
     updated_at   timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (source, source_id)
 );
@@ -49,16 +63,35 @@ ON CONFLICT (source, source_id) DO UPDATE SET
 """
 
 
-def ollama_embed(texts):
-    # nomic-embed-text expects a task prefix on each input.
-    body = json.dumps({"model": MODEL, "input": ["search_document: " + t for t in texts]})
-    req = urllib.request.Request(
-        f"{OLLAMA_URL}/api/embed",
-        data=body.encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req) as resp:
-        return json.load(resp)["embeddings"]
+def embed(texts):
+    # nomic models expect a task prefix on each input; others take the text as is.
+    prefix = "search_document: " if "nomic" in MODEL else ""
+    body = json.dumps({"model": MODEL, "input": [prefix + t for t in texts]})
+    headers = {"Content-Type": "application/json"}
+    if EMBED_API_KEY:
+        headers["Authorization"] = f"Bearer {EMBED_API_KEY}"
+    req = urllib.request.Request(f"{EMBED_API_ENDPOINT}/embeddings", data=body.encode(), headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.load(resp)["data"]
+    except urllib.error.HTTPError as e:
+        sys.exit(f"embedding API error {e.code} from {e.url}: {e.read()[:300].decode(errors='replace')}")
+    vectors = [d["embedding"] for d in sorted(data, key=lambda d: d["index"])]
+    if len(vectors[0]) != DIM:
+        sys.exit(f"{MODEL} returns {len(vectors[0])}-dimension vectors, but EMBED_DIM is {DIM}. "
+                 f"Set EMBED_DIM={len(vectors[0])} and run with --rebuild.")
+    return vectors
+
+
+def column_dim(conn):
+    """Dimension of the existing documents.embedding column, or None if there is no table."""
+    row = conn.execute(
+        """
+        SELECT atttypmod FROM pg_attribute
+        WHERE attrelid = to_regclass('documents') AND attname = 'embedding'
+        """
+    ).fetchone()
+    return row[0] if row else None
 
 
 def embed_kev(conn):
@@ -82,7 +115,7 @@ def embed_kev(conn):
 
     for i in range(0, len(todo), BATCH_SIZE):
         batch = todo[i : i + BATCH_SIZE]
-        vectors = ollama_embed([content for _, content, _ in batch])
+        vectors = embed([content for _, content, _ in batch])
         with conn.cursor() as cur:
             cur.executemany(
                 UPSERT,
@@ -118,7 +151,7 @@ def embed_attack(conn):
 
     for i in range(0, len(todo), BATCH_SIZE):
         batch = todo[i : i + BATCH_SIZE]
-        vectors = ollama_embed([content for _, content, _ in batch])
+        vectors = embed([content for _, content, _ in batch])
         with conn.cursor() as cur:
             cur.executemany(
                 UPSERT,
@@ -139,8 +172,16 @@ def main():
         sys.exit("DATABASE_URL is not set (see .env.example)")
 
     with psycopg.connect(dsn) as conn:
+        if "--rebuild" in sys.argv[1:]:
+            print("--rebuild: dropping the documents table")
+            conn.execute("DROP TABLE IF EXISTS documents")
+        existing_dim = column_dim(conn)
+        if existing_dim is not None and existing_dim != DIM:
+            sys.exit(f"documents.embedding is vector({existing_dim}) but EMBED_DIM is {DIM}. "
+                     "Run with --rebuild to re-embed everything with the new model.")
         conn.execute(SCHEMA)
         conn.commit()
+        print(f"embedding with {MODEL} ({DIM} dims) via {EMBED_API_ENDPOINT}")
         kev = embed_kev(conn)
         attack = embed_attack(conn)
 

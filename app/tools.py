@@ -9,8 +9,14 @@ import os
 import re
 import urllib.request
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
-EMBED_MODEL = "nomic-embed-text"
+# Embeddings: any OpenAI-compatible base URL (the part before /embeddings).
+# Endpoint and key default to the chat ones, so one provider needs no extra settings.
+EMBED_API_ENDPOINT = (
+    os.environ.get("EMBED_API_ENDPOINT")
+    or os.environ.get("LLM_API_ENDPOINT", "http://localhost:11434/v1")
+).rstrip("/")
+EMBED_API_KEY = os.environ.get("EMBED_API_KEY") or os.environ.get("LLM_API_KEY", "")
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 
 CVE_PATTERN = re.compile(r"^CVE-\d{4}-\d{4,}$")
 
@@ -104,15 +110,16 @@ def search_docs(conn, query, source=None, limit=5):
         return {"error": "source must be 'kev', 'attack', or omitted"}
     limit = max(1, min(int(limit), 20))
 
-    # Documents were embedded with "search_document: "; queries pair with "search_query: ".
-    body = json.dumps({"model": EMBED_MODEL, "input": ["search_query: " + query]})
-    req = urllib.request.Request(
-        f"{OLLAMA_URL}/api/embed",
-        data=body.encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req) as resp:
-        vector = json.load(resp)["embeddings"][0]
+    # nomic models pair "search_query: " queries with "search_document: " documents
+    # (see scripts/embed.py). Other models take the text as is.
+    prefix = "search_query: " if "nomic" in EMBED_MODEL else ""
+    body = json.dumps({"model": EMBED_MODEL, "input": [prefix + query]})
+    headers = {"Content-Type": "application/json"}
+    if EMBED_API_KEY:
+        headers["Authorization"] = f"Bearer {EMBED_API_KEY}"
+    req = urllib.request.Request(f"{EMBED_API_ENDPOINT}/embeddings", data=body.encode(), headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        vector = json.load(resp)["data"][0]["embedding"]
 
     rows = conn.execute(
         """

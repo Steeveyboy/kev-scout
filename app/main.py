@@ -3,10 +3,8 @@
     uv run --env-file .env uvicorn app.main:app --reload
 """
 
-import json
 import os
 import urllib.error
-import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,7 +14,6 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
 from app.agent import ask
-from app.tools import EMBED_MODEL, OLLAMA_URL
 
 pool = ConnectionPool(os.environ.get("DATABASE_URL", ""), min_size=1, max_size=4, open=False)
 
@@ -50,7 +47,7 @@ class AskResponse(BaseModel):
 
 
 # Plain `def` endpoints: FastAPI runs them in a thread pool, which suits the
-# blocking database and Ollama calls.
+# blocking database and model API calls.
 
 
 @app.post("/ask")
@@ -58,8 +55,8 @@ def ask_endpoint(request: AskRequest) -> AskResponse:
     try:
         with pool.connection(timeout=10) as conn:
             return ask(conn, request.question)
-    except urllib.error.HTTPError as e:  # the chat API answered with an error (bad key, model, quota)
-        raise HTTPException(502, f"chat API error {e.code}: {e.read()[:300].decode(errors='replace')}")
+    except urllib.error.HTTPError as e:  # the chat or embedding API answered with an error (bad key, model, quota)
+        raise HTTPException(502, f"model API error {e.code} from {e.url}: {e.read()[:300].decode(errors='replace')}")
     except urllib.error.URLError as e:
         raise HTTPException(502, f"model server unavailable: {e.reason}")
 
@@ -80,11 +77,11 @@ def healthz():
 
 @app.get("/readyz")
 def readyz():
-    """Readiness: Postgres answers and Ollama has the embedding model.
+    """Readiness: Postgres answers.
 
-    The chat API is not checked: it may be a paid external service, and a
-    probe every few seconds would spend money and rate limit. /ask returns
-    502 if it is down.
+    The chat and embedding APIs are not checked: they may be paid external
+    services, and a probe every few seconds would spend money and hit rate
+    limits. /ask returns 502 if either is down.
     """
     checks = {}
 
@@ -94,15 +91,6 @@ def readyz():
         checks["database"] = "ok"
     except Exception as e:
         checks["database"] = f"error: {type(e).__name__}"
-
-    try:
-        with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=2) as resp:
-            names = {m["name"] for m in json.load(resp)["models"]}
-        # Ollama lists untagged models as "<name>:latest".
-        found = EMBED_MODEL in names or f"{EMBED_MODEL}:latest" in names
-        checks[EMBED_MODEL] = "ok" if found else "missing"
-    except Exception as e:
-        checks["ollama"] = f"error: {type(e).__name__}"
 
     if any(v != "ok" for v in checks.values()):
         raise HTTPException(503, checks)
