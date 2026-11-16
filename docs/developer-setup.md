@@ -74,14 +74,14 @@ uv run --env-file .env scripts/embed.py             # embed new or changed text 
 uv run --env-file .env pytest -q                    # tests (need Postgres + the model APIs)
 
 uv run --env-file .env python -m app.agent "What is the EPSS score for CVE-2021-44228?"
-uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost:8000, API docs at /docs
+uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost:8080, API docs at /docs
 ```
 
 ---
 
 ## B. Docker Compose
 
-Runs Postgres (host port 5434), Ollama (GPU if available, not exposed to the host), the ingest job, and the app (port 8000).
+Runs Postgres (host port 5434), Ollama (GPU if available, not exposed to the host), the ingest job, and the app (port 8080).
 
 ```bash
 docker compose up --build           # first run downloads the Ollama image and ~3.6 GB of models
@@ -207,8 +207,8 @@ kubectl delete job ingest-now                     # before running it again (nam
 ### 6. Use it
 
 ```bash
-kubectl port-forward svc/kev-scout 8000:8000      # UI at http://localhost:8000, API docs at /docs
-curl localhost:8000/readyz
+kubectl port-forward svc/kev-scout 8080:8080      # UI at http://localhost:8080, API docs at /docs
+curl localhost:8080/readyz
 ```
 
 Database shell, or a port for pgAdmin:
@@ -244,7 +244,7 @@ minikube delete -p kev-scout             # delete the cluster and all its images
 | --- | --- | --- |
 | Pod stuck in `ContainerCreating` | Image still downloading (kubelet pulls one image at a time) | `kubectl describe pod <POD>`; load images from the host (step C2) |
 | `ErrImageNeverPull` on the app | `kev-scout-app:dev` is not in this minikube profile | `minikube -p kev-scout image build -t kev-scout-app:dev .` |
-| App `0/1`, readiness 503 | Postgres or a model is missing | `curl localhost:8000/readyz` (via port-forward) shows which |
+| App `0/1`, readiness 503 | Postgres or a model is missing | `curl localhost:8080/readyz` (via port-forward) shows which |
 | `/ask` answers "I don't know" to everything | Database is empty | Run the ingest job (step C5) |
 | `kubectl logs` / `exec` says the container is waiting or not found | Container has not started yet | Use `kubectl describe pod` until it is `Running` |
 | `OOMKilled` | Memory limit too low | Raise it in `values.yaml`, then `helm upgrade` |

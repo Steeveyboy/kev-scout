@@ -150,8 +150,8 @@ DATABASE_URL=$CLOUD_DB EMBED_MODEL=<new> EMBED_DIM=<n> uv run --env-file .env sc
 ## 7. Use the app
 
 ```bash
-kubectl port-forward svc/kev-scout 8000:8000      # UI at http://localhost:8000
-curl -s localhost:8000/ask -H 'Content-Type: application/json' \
+kubectl port-forward svc/kev-scout 8080:8080      # UI at http://localhost:8080
+curl -s localhost:8080/ask -H 'Content-Type: application/json' \
   -d '{"question":"What is the EPSS score for CVE-2021-44228?"}' | python3 -m json.tool
 ```
 

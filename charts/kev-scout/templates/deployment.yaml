@@ -24,7 +24,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
-              containerPort: 8000
+              containerPort: 8080
           envFrom:
             - configMapRef:
                 name: kev-scout-config    # chat and embedding endpoints and models

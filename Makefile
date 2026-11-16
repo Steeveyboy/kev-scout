@@ -1,6 +1,6 @@
 # Run kev-scout locally (way A in docs/developer-setup.md).
 #   make setup     once: Python deps + data snapshots
-#   make run       Postgres up, then the web app at http://localhost:8000
+#   make run       Postgres up, then the web app at http://localhost:8080
 #
 # Needs a .env (cp .env.example .env). Chat and embeddings go to the
 # endpoints in .env: a host Ollama by default, or any OpenAI-compatible API.
@@ -31,7 +31,7 @@ ingest: .env db   ## load the snapshots into Postgres and embed new text
 	$(UV) scripts/ingest.py
 	$(UV) scripts/embed.py
 
-run: .env db   ## start the web app with auto-reload (http://localhost:8000)
+run: .env db   ## start the web app with auto-reload (http://localhost:8080)
 	$(UV) uvicorn app.main:app --reload
 
 test: .env db   ## run the tests (need Postgres + the model APIs)
