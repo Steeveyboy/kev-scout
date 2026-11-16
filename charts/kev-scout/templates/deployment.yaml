@@ -27,7 +27,7 @@ spec:
               containerPort: 8000
           envFrom:
             - configMapRef:
-                name: kev-scout-config    # OLLAMA_URL, LLM_API_ENDPOINT, CHAT_MODEL
+                name: kev-scout-config    # chat and embedding endpoints and models
           env:
             - name: POSTGRES_PASSWORD
               valueFrom:
@@ -41,6 +41,11 @@ spec:
                 secretKeyRef:
                   name: llm
                   key: api-key
+            - name: EMBED_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: llm
+                  key: embed-api-key
           livenessProbe:             # fails → Kubernetes restarts the container
             httpGet:
               path: /healthz

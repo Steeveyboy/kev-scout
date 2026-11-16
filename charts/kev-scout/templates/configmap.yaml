@@ -6,6 +6,19 @@ kind: ConfigMap
 metadata:
   name: kev-scout-config
 data:
-  OLLAMA_URL: "http://ollama:11434"      # embeddings; the ollama Service, see ollama-service.yaml
-  LLM_API_ENDPOINT: {{ .Values.llm.endpoint | default "http://ollama:11434/v1" | quote }}   # chat
+  {{- if .Values.llm.endpoint }}
+  LLM_API_ENDPOINT: {{ .Values.llm.endpoint | quote }}
+  {{- else if .Values.ollama.enabled }}
+  LLM_API_ENDPOINT: "http://ollama:11434/v1"   # the in-cluster ollama Service
+  {{- else }}
+  {{- fail "llm.endpoint is required when ollama.enabled is false" }}
+  {{- end }}
   CHAT_MODEL: {{ .Values.chatModel | quote }}
+  # Embeddings. Not set = the app falls back to LLM_API_ENDPOINT.
+  {{- if .Values.embed.endpoint }}
+  EMBED_API_ENDPOINT: {{ .Values.embed.endpoint | quote }}
+  {{- else if .Values.ollama.enabled }}
+  EMBED_API_ENDPOINT: "http://ollama:11434/v1"
+  {{- end }}
+  EMBED_MODEL: {{ .Values.embed.model | quote }}
+  EMBED_DIM: {{ .Values.embed.dim | quote }}

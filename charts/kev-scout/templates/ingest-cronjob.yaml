@@ -65,7 +65,7 @@ spec:
               command: ["sh", "-c", "python scripts/ingest.py && python scripts/embed.py"]
               envFrom:
                 - configMapRef:
-                    name: kev-scout-config    # OLLAMA_URL (the chat settings are unused here)
+                    name: kev-scout-config    # embedding endpoint and model (chat is unused here)
               env:
                 - name: POSTGRES_PASSWORD
                   valueFrom:
@@ -74,6 +74,16 @@ spec:
                       key: password
                 - name: DATABASE_URL
                   value: "postgresql://postgres:$(POSTGRES_PASSWORD)@postgres:5432/postgres"
+                - name: LLM_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: llm
+                      key: api-key
+                - name: EMBED_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: llm
+                      key: embed-api-key
               volumeMounts:
                 - name: raw-data
                   mountPath: /app/data/raw     # ...and the ingest container finds them where ingest.py expects

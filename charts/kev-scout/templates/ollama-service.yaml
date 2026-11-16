@@ -1,7 +1,8 @@
+{{- if .Values.ollama.enabled }}
 apiVersion: v1
 kind: Service
 metadata:
-  name: ollama                      # gives the hostname "ollama", which OLLAMA_URL points at
+  name: ollama                      # gives the hostname "ollama", which the ConfigMap endpoints point at
 spec:
   type: ClusterIP
   selector:
@@ -10,3 +11,4 @@ spec:
     - name: http
       port: 11434
       targetPort: http
+{{- end }}

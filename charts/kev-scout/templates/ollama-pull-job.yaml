@@ -1,3 +1,4 @@
+{{- if .Values.ollama.enabled }}
 # Downloads the models into Ollama, then exits. Same job as ollama-pull in compose.yaml.
 apiVersion: batch/v1
 kind: Job
@@ -19,8 +20,8 @@ spec:
           command:
             - sh
             - -c
-            # The chat model is only needed when chat also runs on this Ollama (llm.endpoint empty).
-            - ollama pull {{ .Values.ollama.embedModel }}{{ if not .Values.llm.endpoint }} && ollama pull {{ .Values.chatModel }}{{ end }}
+            # Pull only the models this Ollama serves: those whose endpoint is left empty.
+            - true{{ if not .Values.embed.endpoint }} && ollama pull {{ .Values.embed.model }}{{ end }}{{ if not .Values.llm.endpoint }} && ollama pull {{ .Values.chatModel }}{{ end }}
           resources:
             requests:
               cpu: "{{ .Values.resources.ollamaPull.requests.cpu }}"
@@ -28,3 +29,4 @@ spec:
             limits:
               cpu: "{{ .Values.resources.ollamaPull.limits.cpu }}"
               memory: "{{ .Values.resources.ollamaPull.limits.memory }}"
+{{- end }}

@@ -16,22 +16,29 @@ chatModel: "qwen3.5:4b"
 llm:
   # OpenAI-compatible base URL for chat (the part before /chat/completions).
   # Empty = the in-cluster Ollama at http://ollama:11434/v1, and ollama-pull also downloads chatModel.
-  # Set it (e.g. to CARouter) and Ollama only serves embeddings.
   endpoint: ""
+
+embed:
+  # OpenAI-compatible base URL for embeddings (the part before /embeddings).
+  # Empty = the in-cluster Ollama if ollama.enabled, otherwise the same URL as llm.endpoint.
+  endpoint: ""
+  model: "nomic-embed-text"
+  dim: 768                      # vector length the model returns; changing it needs `embed.py --rebuild`
 
 # Secrets. Set them per environment with --set; never commit real values.
 postgresPassword: ""            # required
 llmApiKey: ""                   # only needed for an external chat API
+embedApiKey: ""                 # only if embeddings use a different provider/key than chat
 
 service:
   type: ClusterIP               # LoadBalancer gives a public IP (no auth on /ask!)
 
 ollama:
+  enabled: true                 # false = no Ollama pods; llm.endpoint must then be set
   image:
     repository: ollama/ollama   # official image from Docker Hub
     pullPolicy: IfNotPresent    # download once, then reuse
     tag: "0.30.8"               # same version as compose.yaml
-  embedModel: "nomic-embed-text"
   storage: 10Gi                 # models are ~3.5 GB; leave room
 
 ingest:

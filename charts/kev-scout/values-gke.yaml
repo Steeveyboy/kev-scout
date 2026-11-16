@@ -1,5 +1,5 @@
-# GKE Autopilot, chat via an external OpenAI-compatible API (CARouter).
-# Ollama stays in the cluster, CPU only, for embeddings (nomic-embed-text).
+# GKE Autopilot. Chat and embeddings both come from an external
+# OpenAI-compatible API (e.g. CARouter); no Ollama in the cluster.
 # Secrets are not in this file; pass them with --set (see docs/gke-deploy.md).
 
 image:
@@ -8,22 +8,18 @@ image:
   # tag: set per deploy with --set image.tag=$(git rev-parse --short HEAD)
   pullPolicy: IfNotPresent      # each build gets a new tag, so the cached image is never stale
 
+# ---- Model APIs: paste any OpenAI-compatible base URL (without /chat/completions or /embeddings)
 llm:
-  endpoint: "REPLACE_with_CARouter_base_url"   # e.g. https://<host>/v1 (without /chat/completions)
-chatModel: "REPLACE_with_CARouter_model_id"    # must support tool calls
+  endpoint: "https://carouter.ai/v1"           # paste any OpenAI-compatible base URL here
+chatModel: "qwen3.6-35b-a3b"                  # CARouter; tested with tool calls (2026-11-16)
+
+embed:
+  endpoint: ""                                 # empty = same as llm.endpoint; set it to use another provider
+  model: "embeddinggemma-2"                    # CARouter, 768 dims; others: bge-m3 (1024). Max 2000 (pgvector index)
+  dim: 768                                     # length of the vectors the model returns (step 1 of the doc prints it)
 
 ollama:
-  storage: 2Gi                  # nomic-embed-text only (~300 MB)
+  enabled: false
 
 service:
   type: ClusterIP               # reach it with kubectl port-forward; see the doc before using LoadBalancer
-
-resources:
-  # Embeddings only: one small model, no chat model in memory.
-  ollama:
-    requests:
-      cpu: "1"
-      memory: "1Gi"
-    limits:
-      cpu: "2"
-      memory: "2Gi"
