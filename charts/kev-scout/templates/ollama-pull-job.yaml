@@ -20,3 +20,10 @@ spec:
             - sh
             - -c
             - ollama pull {{ .Values.ollama.embedModel }} && ollama pull {{ .Values.chatModel }}
+          resources:
+            requests:
+              cpu: "{{ .Values.resources.ollamaPull.requests.cpu }}"
+              memory: "{{ .Values.resources.ollamaPull.requests.memory }}"
+            limits:
+              cpu: "{{ .Values.resources.ollamaPull.limits.cpu }}"
+              memory: "{{ .Values.resources.ollamaPull.limits.memory }}"

@@ -27,6 +27,13 @@ spec:
           readinessProbe:
             exec:
               command: ["ollama", "list"]
+          resources:
+            requests:
+              cpu: "{{ .Values.resources.ollama.requests.cpu }}"
+              memory: "{{ .Values.resources.ollama.requests.memory }}"
+            limits:
+              cpu: "{{ .Values.resources.ollama.limits.cpu }}"
+              memory: "{{ .Values.resources.ollama.limits.memory }}"
       volumes:
         - name: models
           persistentVolumeClaim:

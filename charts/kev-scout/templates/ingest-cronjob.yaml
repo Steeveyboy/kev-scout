@@ -24,6 +24,13 @@ spec:
             - name: wait-for-postgres
               image: pgvector/pgvector:pg17    # reuse the Postgres image just for its pg_isready tool
               command: ["sh", "-c", "until pg_isready -h postgres -U postgres; do echo waiting for postgres; sleep 2; done"]
+              resources:
+                requests:
+                  cpu: "{{ .Values.resources.init.requests.cpu }}"
+                  memory: "{{ .Values.resources.init.requests.memory }}"
+                limits:
+                  cpu: "{{ .Values.resources.init.limits.cpu }}"
+                  memory: "{{ .Values.resources.init.limits.memory }}"
 
             - name: fetch-data                 # the same downloads as scripts/fetch-data.sh
               image: curlimages/curl:8.11.1
@@ -40,6 +47,13 @@ spec:
                   # Open up just these three; the shared folder itself is owned by root and can't be changed.
                   chmod -R a+rX kev epss mitre
                   ls -lR
+              resources:
+                requests:
+                  cpu: "{{ .Values.resources.init.requests.cpu }}"
+                  memory: "{{ .Values.resources.init.requests.memory }}"
+                limits:
+                  cpu: "{{ .Values.resources.init.limits.cpu }}"
+                  memory: "{{ .Values.resources.init.limits.memory }}"
               volumeMounts:
                 - name: raw-data
                   mountPath: /data/raw         # the downloads land in the shared folder...
@@ -49,6 +63,9 @@ spec:
               image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"   # same image as the app
               imagePullPolicy: {{ .Values.image.pullPolicy }}
               command: ["sh", "-c", "python scripts/ingest.py && python scripts/embed.py"]
+              envFrom:
+                - configMapRef:
+                    name: kev-scout-config    # OLLAMA_URL (CHAT_MODEL is unused here)
               env:
                 - name: POSTGRES_PASSWORD
                   valueFrom:
@@ -57,8 +74,13 @@ spec:
                       key: password
                 - name: DATABASE_URL
                   value: "postgresql://postgres:$(POSTGRES_PASSWORD)@postgres:5432/postgres"
-                - name: OLLAMA_URL
-                  value: "http://ollama:11434"
               volumeMounts:
                 - name: raw-data
                   mountPath: /app/data/raw     # ...and the ingest container finds them where ingest.py expects
+              resources:
+                requests:
+                  cpu: "{{ .Values.resources.ingest.requests.cpu }}"
+                  memory: "{{ .Values.resources.ingest.requests.memory }}"
+                limits:
+                  cpu: "{{ .Values.resources.ingest.limits.cpu }}"
+                  memory: "{{ .Values.resources.ingest.limits.memory }}"

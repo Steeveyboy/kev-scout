@@ -26,3 +26,47 @@ ollama:
 
 ingest:
   schedule: "0 3 * * *"         # daily at 03:00 UTC (minute hour day month weekday)
+
+resources:
+  app:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1"
+      memory: "512Mi"
+  ollama:
+    requests:
+      cpu: 2
+      memory: "4Gi"
+    limits:
+      cpu: 8          # was 4: measured ~3985m (throttled) while embedding and answering on CPU
+      memory: "8Gi"   # measured ~6.4Gi with both models loaded
+  postgres:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1"
+      memory: "1Gi"
+  ollamaPull:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  ingest:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1"
+      memory: "1Gi"
+  init:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "200m"
+      memory: "128Mi"

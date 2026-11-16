@@ -12,6 +12,10 @@ spec:
       labels:
         app.kubernetes.io/name: kev-scout
         app.kubernetes.io/instance: kev-scout
+      annotations:
+        # Env vars are read only at container start. This hash changes when the
+        # ConfigMap does, so helm upgrade restarts the pod to pick up new settings.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       containers:
         - name: app
@@ -20,6 +24,9 @@ spec:
           ports:
             - name: http
               containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: kev-scout-config    # OLLAMA_URL, CHAT_MODEL
           env:
             - name: POSTGRES_PASSWORD
               valueFrom:
@@ -27,11 +34,7 @@ spec:
                   name: postgres
                   key: password
             - name: DATABASE_URL
-              value: "postgresql://postgres:$(POSTGRES_PASSWORD)@postgres:5432/postgres" 
-            - name: OLLAMA_URL
-              value: "http://ollama:11434"
-            - name: CHAT_MODEL
-              value: {{ .Values.chatModel | quote }}
+              value: "postgresql://postgres:$(POSTGRES_PASSWORD)@postgres:5432/postgres"
           livenessProbe:             # fails → Kubernetes restarts the container
             httpGet:
               path: /healthz
@@ -40,4 +43,11 @@ spec:
             httpGet:
               path: /readyz
               port: http
-            
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: "{{ .Values.resources.app.requests.cpu }}"
+              memory: "{{ .Values.resources.app.requests.memory }}"
+            limits:
+              cpu: "{{ .Values.resources.app.limits.cpu }}"
+              memory: "{{ .Values.resources.app.limits.memory }}"

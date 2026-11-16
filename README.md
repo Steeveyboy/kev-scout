@@ -48,6 +48,10 @@ Agent tools:
  
 Snapshots are not committed. `scripts/fetch-data.sh` downloads them into `data/raw/`.
  
+## Running it
+
+See [docs/developer-setup.md](docs/developer-setup.md) for every command: local Python, Docker Compose, and minikube with Helm.
+ 
 ## Roadmap
  
 - [ ] App and ingest running under `docker compose`

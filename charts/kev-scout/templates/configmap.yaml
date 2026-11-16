@@ -1,0 +1,10 @@
+# Non-secret settings shared by the app and the ingest job.
+# Containers load every key as an environment variable with `envFrom`.
+# The database password stays in secret.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kev-scout-config
+data:
+  OLLAMA_URL: "http://ollama:11434"      # the ollama Service, see ollama-service.yaml
+  CHAT_MODEL: {{ .Values.chatModel | quote }}

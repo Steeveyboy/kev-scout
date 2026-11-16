@@ -1,0 +1,251 @@
+# Developer setup
+
+Every command needed to run kev-scout, in three ways. Run all commands from the repo root.
+
+| Way | Use it for | Needs |
+| --- | --- | --- |
+| [A. Local Python](#a-local-python) | Editing code, running tests | Postgres container, Ollama on the host |
+| [B. Docker Compose](#b-docker-compose) | Running the whole stack in one command | Docker (NVIDIA runtime optional) |
+| [C. minikube + Helm](#c-minikube--helm) | Practising the Kubernetes deploy | minikube, kubectl, helm |
+
+## Prerequisites
+
+| Tool | Check |
+| --- | --- |
+| Docker | `docker version` |
+| uv | `uv --version` |
+| Ollama (way A only) | `ollama --version` |
+| minikube, kubectl, helm (way C only) | `minikube version`, `kubectl version --client`, `helm version` |
+
+Tab completion for the Kubernetes tools (bash):
+
+```bash
+echo 'source <(kubectl completion bash)' >> ~/.bashrc
+echo 'source <(helm completion bash)' >> ~/.bashrc
+echo 'source <(minikube completion bash)' >> ~/.bashrc
+source ~/.bashrc     # if Tab does nothing: sudo apt install bash-completion
+```
+
+## Common first steps
+
+```bash
+cp .env.example .env          # then set the passwords in .env
+./scripts/fetch-data.sh       # KEV, EPSS, ATT&CK snapshots into data/raw/ (needs internet)
+```
+
+`.env` settings:
+
+| Variable | Used by | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | Way A | Points at the `pgv` container on port 5433 |
+| `OLLAMA_URL` | Way A | Host Ollama, default `http://localhost:11434` |
+| `CHAT_MODEL` | All | Default `qwen3.5:4b`; must support tool calls |
+| `POSTGRES_PASSWORD` | Way B | Fixed once the compose database volume exists |
+
+---
+
+## A. Local Python
+
+### One-time setup
+
+```bash
+# Postgres with pgvector, on port 5433 (password must match DATABASE_URL in .env)
+docker run -d --name pgv -e POSTGRES_PASSWORD=CHANGEME -p 5433:5432 pgvector/pgvector:pg17
+
+# Models in the host Ollama
+ollama pull nomic-embed-text
+ollama pull qwen3.5:4b
+
+# Python dependencies, including dev tools
+uv sync
+```
+
+### Daily use
+
+```bash
+docker start pgv                                    # if it is stopped
+
+uv run --env-file .env scripts/ingest.py            # load snapshots (replaces tables)
+uv run --env-file .env scripts/embed.py             # embed new or changed text only
+
+uv run --env-file .env pytest -q                    # tests (need Postgres + Ollama)
+
+uv run --env-file .env python -m app.agent "What is the EPSS score for CVE-2021-44228?"
+uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost:8000, API docs at /docs
+```
+
+---
+
+## B. Docker Compose
+
+Runs Postgres (host port 5434), Ollama (GPU if available, not exposed to the host), the ingest job, and the app (port 8000).
+
+```bash
+docker compose up --build           # first run downloads the Ollama image and ~3.6 GB of models
+docker compose up -d                # later runs, in the background
+docker compose ps                   # app shows (healthy) when ready
+docker compose logs -f app          # follow one service's logs
+docker compose run --rm ingest      # re-run ingest + embed
+docker compose down                 # stop, keep data
+docker compose down -v              # stop and DELETE the database and models
+```
+
+Build only the app image (tagged `kev-scout:local`, shared by `app` and `ingest`):
+
+```bash
+docker compose build
+```
+
+Run the tests against the compose database instead of `pgv`:
+
+```bash
+set -a; . ./.env; set +a
+DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5434/postgres" uv run pytest -q
+```
+
+---
+
+## C. minikube + Helm
+
+Names used below: profile `kev-scout`, Helm release `kev-scout`, chart `charts/kev-scout`.
+
+### 1. Create the cluster
+
+```bash
+minikube start -p kev-scout --cpus=6 --memory=12g   # size is fixed at creation
+minikube profile kev-scout                          # default profile for minikube commands
+kubectl config current-context                      # must print kev-scout before any deploy
+kubectl get nodes                                   # STATUS Ready
+minikube -p kev-scout addons enable metrics-server  # for kubectl top
+```
+
+> Delete a cluster with `minikube delete -p kev-scout`, never by removing its container in Docker Desktop. That leaves minikube's saved state behind, and the next `start` fails with `apiserver process never appeared`.
+
+### 2. Build and load the images
+
+The chart uses four images. With `values-dev.yaml` the app image has `pullPolicy: Never`, so it must be built inside minikube. The other three can be downloaded by the cluster, but loading them from the host is much faster (Ollama's image is ~5 GB).
+
+```bash
+# App image (used by the app Deployment and the ingest CronJob)
+minikube -p kev-scout image build -t kev-scout-app:dev .
+
+# Third-party images: pull once on the host, then copy into minikube
+docker pull ollama/ollama:0.30.8
+docker pull pgvector/pgvector:pg17
+docker pull curlimages/curl:8.11.1
+minikube -p kev-scout image load ollama/ollama:0.30.8
+minikube -p kev-scout image load pgvector/pgvector:pg17
+minikube -p kev-scout image load curlimages/curl:8.11.1
+
+minikube -p kev-scout image ls | grep -E 'kev-scout|ollama|pgvector|curl'   # check all four
+```
+
+After changing app code, rebuild and restart. The tag stays `dev`, so Kubernetes will not notice the new image on its own:
+
+```bash
+minikube -p kev-scout image build -t kev-scout-app:dev .
+kubectl rollout restart deployment/kev-scout
+```
+
+### 3. Check, install, upgrade, roll back
+
+```bash
+helm lint charts/kev-scout -f charts/kev-scout/values-dev.yaml
+helm template kev-scout charts/kev-scout -f charts/kev-scout/values-dev.yaml | less
+helm template kev-scout charts/kev-scout -f charts/kev-scout/values-dev.yaml \
+  | kubectl apply --dry-run=server -f -          # let the cluster validate it, changes nothing
+
+helm install kev-scout charts/kev-scout -f charts/kev-scout/values-dev.yaml
+helm upgrade kev-scout charts/kev-scout -f charts/kev-scout/values-dev.yaml   # after chart changes
+
+helm list
+helm history kev-scout
+helm rollback kev-scout <REVISION>               # e.g. helm rollback kev-scout 1
+```
+
+Override the database password without editing a file:
+
+```bash
+helm upgrade --install kev-scout charts/kev-scout -f charts/kev-scout/values-dev.yaml \
+  --set postgresPassword='something-else'
+```
+
+The password only applies when Postgres first creates its volume. Changing it later breaks the app's login until the PVC is deleted.
+
+### 4. Watch the rollout
+
+First install order: `postgres-0` → `ollama` (image) → `ollama-pull` (models, ~3.6 GB, a few restarts while Ollama starts are normal) → `kev-scout` becomes `1/1`.
+
+```bash
+kubectl get pods -w
+kubectl get events -w                                   # what is happening right now
+kubectl describe pod <POD>                              # read Events at the bottom when a pod is stuck
+
+kubectl logs -f job/ollama-pull                         # model download progress
+kubectl exec deploy/ollama -- du -sh /root/.ollama/models   # ~3.6 GB when done
+kubectl get job ollama-pull                             # COMPLETIONS 1/1 = done
+
+# While a pod is still ContainerCreating (image downloading), only the node shows progress:
+minikube -p kev-scout ssh -- sudo du -sh /var/lib/containerd/io.containerd.content.v1.content/ingest
+```
+
+### 5. Load the data
+
+The ingest CronJob runs daily at 03:00 UTC. After an install the database is empty, so run it now (wait for `ollama-pull` to finish first):
+
+```bash
+kubectl create job --from=cronjob/ingest ingest-now
+kubectl logs -f job/ingest-now -c fetch-data      # downloads
+kubectl logs -f job/ingest-now -c ingest          # load + embed; ends with the inserted/updated/unchanged table
+kubectl get job ingest-now                        # 1/1 = done
+kubectl delete job ingest-now                     # before running it again (names must be unique)
+```
+
+### 6. Use it
+
+```bash
+kubectl port-forward svc/kev-scout 8000:8000      # UI at http://localhost:8000, API docs at /docs
+curl localhost:8000/readyz
+```
+
+Database shell, or a port for pgAdmin:
+
+```bash
+kubectl exec -it postgres-0 -- psql -U postgres
+kubectl port-forward pod/postgres-0 5435:5432     # then connect pgAdmin to localhost:5435
+```
+
+Resource use (to tune the numbers under `resources:` in `values.yaml`):
+
+```bash
+kubectl top pods
+kubectl describe pod <POD> | grep -A2 -E 'QoS|Last State'   # OOMKilled shows here
+```
+
+### 7. Tear down
+
+```bash
+helm uninstall kev-scout                 # removes the release; the Postgres PVC stays (StatefulSet PVCs are kept)
+kubectl get pvc                          # data-postgres-0 is still listed
+kubectl delete pvc data-postgres-0       # only if you want the data gone
+
+minikube stop -p kev-scout               # pause the cluster, keeps everything
+minikube delete -p kev-scout             # delete the cluster and all its images and data
+```
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Pod stuck in `ContainerCreating` | Image still downloading (kubelet pulls one image at a time) | `kubectl describe pod <POD>`; load images from the host (step C2) |
+| `ErrImageNeverPull` on the app | `kev-scout-app:dev` is not in this minikube profile | `minikube -p kev-scout image build -t kev-scout-app:dev .` |
+| App `0/1`, readiness 503 | Postgres or a model is missing | `curl localhost:8000/readyz` (via port-forward) shows which |
+| `/ask` answers "I don't know" to everything | Database is empty | Run the ingest job (step C5) |
+| `kubectl logs` / `exec` says the container is waiting or not found | Container has not started yet | Use `kubectl describe pod` until it is `Running` |
+| `OOMKilled` | Memory limit too low | Raise it in `values.yaml`, then `helm upgrade` |
+| `apiserver process never appeared` on `minikube start` | Node container was deleted outside minikube | `minikube delete -p kev-scout`, then start again |
+| `kubernetes cluster unreachable` | kubectl points at a stopped cluster | `kubectl config current-context`; `minikube start -p kev-scout` |
+| Compose: `pull access denied for kev-scout` | Local image missing | `docker compose up --build` |
+| Compose: `POSTGRES_PASSWORD is missing a value` | Not set in `.env` | Add it (see `.env.example`) |
