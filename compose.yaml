@@ -72,7 +72,9 @@ services:
     pull_policy: build
     environment:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
-      OLLAMA_URL: http://ollama:11434
+      OLLAMA_URL: http://ollama:11434                     # embeddings
+      LLM_API_ENDPOINT: ${LLM_API_ENDPOINT:-http://ollama:11434/v1}   # chat; any OpenAI-compatible API
+      LLM_API_KEY: ${LLM_API_KEY:-}
       CHAT_MODEL: ${CHAT_MODEL:-qwen3.5:4b}
     ports:
       - "8000:8000"

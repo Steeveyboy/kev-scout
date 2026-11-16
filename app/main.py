@@ -15,8 +15,8 @@ from fastapi.responses import FileResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from app.agent import CHAT_MODEL, OLLAMA_URL, ask
-from app.tools import EMBED_MODEL
+from app.agent import ask
+from app.tools import EMBED_MODEL, OLLAMA_URL
 
 pool = ConnectionPool(os.environ.get("DATABASE_URL", ""), min_size=1, max_size=4, open=False)
 
@@ -58,6 +58,8 @@ def ask_endpoint(request: AskRequest) -> AskResponse:
     try:
         with pool.connection(timeout=10) as conn:
             return ask(conn, request.question)
+    except urllib.error.HTTPError as e:  # the chat API answered with an error (bad key, model, quota)
+        raise HTTPException(502, f"chat API error {e.code}: {e.read()[:300].decode(errors='replace')}")
     except urllib.error.URLError as e:
         raise HTTPException(502, f"model server unavailable: {e.reason}")
 
@@ -78,7 +80,12 @@ def healthz():
 
 @app.get("/readyz")
 def readyz():
-    """Readiness: Postgres answers and Ollama has both models."""
+    """Readiness: Postgres answers and Ollama has the embedding model.
+
+    The chat API is not checked: it may be a paid external service, and a
+    probe every few seconds would spend money and rate limit. /ask returns
+    502 if it is down.
+    """
     checks = {}
 
     try:
@@ -91,10 +98,9 @@ def readyz():
     try:
         with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=2) as resp:
             names = {m["name"] for m in json.load(resp)["models"]}
-        for model in (CHAT_MODEL, EMBED_MODEL):
-            # Ollama lists untagged models as "<name>:latest".
-            found = model in names or f"{model}:latest" in names
-            checks[model] = "ok" if found else "missing"
+        # Ollama lists untagged models as "<name>:latest".
+        found = EMBED_MODEL in names or f"{EMBED_MODEL}:latest" in names
+        checks[EMBED_MODEL] = "ok" if found else "missing"
     except Exception as e:
         checks["ollama"] = f"error: {type(e).__name__}"
 

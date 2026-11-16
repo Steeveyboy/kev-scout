@@ -3,7 +3,7 @@ kind: Service
 metadata:
   name: kev-scout
 spec:
-  type: ClusterIP
+  type: {{ .Values.service.type }}
   ports:
     - port: 8000
       targetPort: http

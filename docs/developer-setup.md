@@ -38,7 +38,9 @@ cp .env.example .env          # then set the passwords in .env
 | Variable | Used by | Notes |
 | --- | --- | --- |
 | `DATABASE_URL` | Way A | Points at the `pgv` container on port 5433 |
-| `OLLAMA_URL` | Way A | Host Ollama, default `http://localhost:11434` |
+| `OLLAMA_URL` | Way A | Host Ollama for embeddings, default `http://localhost:11434` |
+| `LLM_API_ENDPOINT` | A, B | OpenAI-compatible base URL for chat; default is Ollama's `/v1` |
+| `LLM_API_KEY` | A, B | Only for an external chat API |
 | `CHAT_MODEL` | All | Default `qwen3.5:4b`; must support tool calls |
 | `POSTGRES_PASSWORD` | Way B | Fixed once the compose database volume exists |
 

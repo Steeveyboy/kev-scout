@@ -13,7 +13,11 @@ import psycopg
 
 from app.tools import epss_score, filter_kev, search_docs
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+# Any OpenAI-compatible base URL (the part before /chat/completions):
+#   Ollama:    http://localhost:11434/v1  (no key needed)
+#   CARouter, OpenAI, ...: their base URL, plus LLM_API_KEY
+LLM_API_ENDPOINT = os.environ.get("LLM_API_ENDPOINT", "http://localhost:11434/v1").rstrip("/")
+LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
 CHAT_MODEL = os.environ.get("CHAT_MODEL", "qwen3.5:4b")
 MAX_STEPS = 8
 
@@ -89,23 +93,24 @@ TOOL_FUNCTIONS = {
 
 
 def chat(messages):
+    """One OpenAI-style chat completion. Returns the assistant message."""
     body = json.dumps(
         {
             "model": CHAT_MODEL,
             "messages": messages,
             "tools": TOOLS,
             "stream": False,
-            "think": False,
-            "options": {"temperature": 0},
+            "temperature": 0,
         }
     )
+    headers = {"Content-Type": "application/json"}
+    if LLM_API_KEY:
+        headers["Authorization"] = f"Bearer {LLM_API_KEY}"
     req = urllib.request.Request(
-        f"{OLLAMA_URL}/api/chat",
-        data=body.encode(),
-        headers={"Content-Type": "application/json"},
+        f"{LLM_API_ENDPOINT}/chat/completions", data=body.encode(), headers=headers
     )
-    with urllib.request.urlopen(req) as resp:
-        return json.load(resp)["message"]
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return json.load(resp)["choices"][0]["message"]
 
 
 def run_tool(conn, name, arguments):
@@ -131,19 +136,36 @@ def ask(conn, question):
 
     for _ in range(MAX_STEPS):
         message = chat(messages)
-        messages.append(message)
-
         tool_calls = message.get("tool_calls") or []
+
+        # Send back only the standard fields; some providers reject extras
+        # (reasoning, refusal, ...) that their own responses include.
+        messages.append(
+            {"role": "assistant", "content": message.get("content") or "", "tool_calls": tool_calls}
+            if tool_calls
+            else {"role": "assistant", "content": message.get("content") or ""}
+        )
+
         if not tool_calls:
-            return {"answer": message.get("content", ""), "tool_calls": trace}
+            return {"answer": message.get("content") or "", "tool_calls": trace}
 
         for call in tool_calls:
             name = call["function"]["name"]
-            arguments = call["function"].get("arguments") or {}
+            # OpenAI format sends arguments as a JSON string, not an object.
+            try:
+                arguments = json.loads(call["function"].get("arguments") or "{}")
+            except json.JSONDecodeError:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                arguments = {}
             result = run_tool(conn, name, arguments)
             trace.append({"tool": name, "arguments": arguments, "result": result})
             messages.append(
-                {"role": "tool", "tool_name": name, "content": json.dumps(result, default=str)}
+                {
+                    "role": "tool",
+                    "tool_call_id": call.get("id", ""),  # links the result to its call
+                    "content": json.dumps(result, default=str),
+                }
             )
 
     return {"answer": "Stopped: too many tool calls without an answer.", "tool_calls": trace}

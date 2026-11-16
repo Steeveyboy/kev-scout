@@ -19,7 +19,8 @@ spec:
           command:
             - sh
             - -c
-            - ollama pull {{ .Values.ollama.embedModel }} && ollama pull {{ .Values.chatModel }}
+            # The chat model is only needed when chat also runs on this Ollama (llm.endpoint empty).
+            - ollama pull {{ .Values.ollama.embedModel }}{{ if not .Values.llm.endpoint }} && ollama pull {{ .Values.chatModel }}{{ end }}
           resources:
             requests:
               cpu: "{{ .Values.resources.ollamaPull.requests.cpu }}"

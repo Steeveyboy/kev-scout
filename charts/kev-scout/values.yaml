@@ -13,8 +13,18 @@ image:
 
 chatModel: "qwen3.5:4b"
 
-# Required. Set it per environment; never commit a real password.
-postgresPassword: ""
+llm:
+  # OpenAI-compatible base URL for chat (the part before /chat/completions).
+  # Empty = the in-cluster Ollama at http://ollama:11434/v1, and ollama-pull also downloads chatModel.
+  # Set it (e.g. to CARouter) and Ollama only serves embeddings.
+  endpoint: ""
+
+# Secrets. Set them per environment with --set; never commit real values.
+postgresPassword: ""            # required
+llmApiKey: ""                   # only needed for an external chat API
+
+service:
+  type: ClusterIP               # LoadBalancer gives a public IP (no auth on /ask!)
 
 ollama:
   image:

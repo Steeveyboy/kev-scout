@@ -51,6 +51,8 @@ Snapshots are not committed. `scripts/fetch-data.sh` downloads them into `data/r
 ## Running it
 
 See [docs/developer-setup.md](docs/developer-setup.md) for every command: local Python, Docker Compose, and minikube with Helm.
+
+To deploy to Google Cloud (GKE Autopilot, chat through an external OpenAI-compatible API), see [docs/gke-deploy.md](docs/gke-deploy.md).
  
 ## Roadmap
  

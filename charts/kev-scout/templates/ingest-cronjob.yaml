@@ -65,7 +65,7 @@ spec:
               command: ["sh", "-c", "python scripts/ingest.py && python scripts/embed.py"]
               envFrom:
                 - configMapRef:
-                    name: kev-scout-config    # OLLAMA_URL (CHAT_MODEL is unused here)
+                    name: kev-scout-config    # OLLAMA_URL (the chat settings are unused here)
               env:
                 - name: POSTGRES_PASSWORD
                   valueFrom:

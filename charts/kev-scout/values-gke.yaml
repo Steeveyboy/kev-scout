@@ -1,0 +1,29 @@
+# GKE Autopilot, chat via an external OpenAI-compatible API (CARouter).
+# Ollama stays in the cluster, CPU only, for embeddings (nomic-embed-text).
+# Secrets are not in this file; pass them with --set (see docs/gke-deploy.md).
+
+image:
+  # Artifact Registry: <REGION>-docker.pkg.dev/<PROJECT_ID>/<REPO>/kev-scout-app
+  repository: us-central1-docker.pkg.dev/REPLACE_PROJECT_ID/kev-scout/kev-scout-app
+  # tag: set per deploy with --set image.tag=$(git rev-parse --short HEAD)
+  pullPolicy: IfNotPresent      # each build gets a new tag, so the cached image is never stale
+
+llm:
+  endpoint: "REPLACE_with_CARouter_base_url"   # e.g. https://<host>/v1 (without /chat/completions)
+chatModel: "REPLACE_with_CARouter_model_id"    # must support tool calls
+
+ollama:
+  storage: 2Gi                  # nomic-embed-text only (~300 MB)
+
+service:
+  type: ClusterIP               # reach it with kubectl port-forward; see the doc before using LoadBalancer
+
+resources:
+  # Embeddings only: one small model, no chat model in memory.
+  ollama:
+    requests:
+      cpu: "1"
+      memory: "1Gi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"

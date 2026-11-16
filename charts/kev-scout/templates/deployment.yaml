@@ -16,6 +16,7 @@ spec:
         # Env vars are read only at container start. This hash changes when the
         # ConfigMap does, so helm upgrade restarts the pod to pick up new settings.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
     spec:
       containers:
         - name: app
@@ -26,7 +27,7 @@ spec:
               containerPort: 8000
           envFrom:
             - configMapRef:
-                name: kev-scout-config    # OLLAMA_URL, CHAT_MODEL
+                name: kev-scout-config    # OLLAMA_URL, LLM_API_ENDPOINT, CHAT_MODEL
           env:
             - name: POSTGRES_PASSWORD
               valueFrom:
@@ -35,6 +36,11 @@ spec:
                   key: password
             - name: DATABASE_URL
               value: "postgresql://postgres:$(POSTGRES_PASSWORD)@postgres:5432/postgres"
+            - name: LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: llm
+                  key: api-key
           livenessProbe:             # fails → Kubernetes restarts the container
             httpGet:
               path: /healthz
