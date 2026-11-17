@@ -9,11 +9,12 @@ import urllib.error
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
+from app import dashboard
 from app.agent import ask, ask_events
 
 pool = ConnectionPool(os.environ.get("DATABASE_URL", ""), min_size=1, max_size=4, open=False)
@@ -84,12 +85,37 @@ def ask_stream_endpoint(request: AskRequest):
     return StreamingResponse(events(), media_type="text/event-stream")
 
 
-INDEX_HTML = Path(__file__).parent / "static" / "index.html"
+STATIC = Path(__file__).parent / "static"
+INDEX_HTML = STATIC / "index.html"
 
 
 @app.get("/", include_in_schema=False)
 def index():
     return FileResponse(INDEX_HTML)
+
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard_page():
+    return FileResponse(STATIC / "dashboard.html")
+
+
+@app.get("/api/kev")
+def kev_list(
+    q: str | None = Query(None, max_length=100),
+    ransomware: bool = False,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(60, ge=1, le=200),
+):
+    """KEV entries newest first, with EPSS. Feeds the dashboard cards."""
+    with pool.connection(timeout=10) as conn:
+        return dashboard.kev_page(conn, q, ransomware, offset, limit)
+
+
+@app.get("/api/stats")
+def kev_stats():
+    """Headline numbers and horoscope data for the dashboard."""
+    with pool.connection(timeout=10) as conn:
+        return dashboard.stats(conn)
 
 
 @app.get("/healthz")

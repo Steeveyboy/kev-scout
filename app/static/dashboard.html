@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kev-scout dashboard</title>
+<script>
+  // Same saved theme as the ask page, applied before the page paints.
+  try {
+    const saved = localStorage.getItem("theme");
+    if (saved) document.documentElement.dataset.theme = saved;
+  } catch {}
+</script>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
+    --border: #e2e2dc; --accent: #b4441f; --code: #f0efe9; --error: #a61b1b;
+    --chart: #b4441f;   /* validated against #ffffff */
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
+      --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
+      --chart: #e0703f; /* validated against #1f1f1c */
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
+    --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
+    --chart: #e0703f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 1120px; margin: 0 auto; padding: 32px 16px 64px; }
+  a { color: var(--accent); }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h1 span { color: var(--accent); }
+  h2 { font-size: 1rem; margin: 0 0 12px; }
+  .sub, .muted { color: var(--muted); }
+  .sub { margin: 0 0 24px; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .nav { display: flex; gap: 8px; align-items: center; }
+  .pill {
+    padding: 4px 10px; font: inherit; font-size: .85rem; cursor: pointer; text-decoration: none; white-space: nowrap;
+    color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: 8px;
+  }
+  .pill:hover { color: var(--text); border-color: var(--muted); }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+
+  /* Top: horoscope + stat tiles */
+  .top { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 12px; margin-bottom: 24px; }
+  .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .tile .value { font-size: 1.9rem; font-weight: 700; line-height: 1.1; }
+  .tile .label { color: var(--muted); font-size: .85rem; }
+  .horoscope { position: relative; overflow: hidden; }
+  .horoscope h2 { display: flex; align-items: baseline; gap: 8px; }
+  .horoscope .sign { font-size: 1.6rem; line-height: 1; }
+  .horoscope p { margin: 0 0 8px; }
+  .horoscope .stars {
+    position: absolute; inset: 0; pointer-events: none; opacity: .5;
+    background-image: radial-gradient(1px 1px at 20% 30%, var(--muted), transparent),
+      radial-gradient(1px 1px at 70% 15%, var(--muted), transparent),
+      radial-gradient(1.5px 1.5px at 85% 60%, var(--accent), transparent),
+      radial-gradient(1px 1px at 40% 80%, var(--muted), transparent),
+      radial-gradient(1px 1px at 92% 90%, var(--muted), transparent);
+  }
+  .fine { font-size: .75rem; color: var(--muted); }
+
+  /* Filters */
+  .filters { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 8px; }
+  .filters input[type="search"] {
+    flex: 1; min-width: 220px; padding: 8px 12px; font: inherit; color: inherit;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  }
+  .filters input[type="search"]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .filters label { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: .9rem; cursor: pointer; }
+
+  /* Feed: date groups of cards */
+  .day h3 {
+    position: sticky; top: 0; z-index: 1; margin: 20px 0 10px; padding: 6px 0;
+    font-size: .9rem; background: var(--bg); border-bottom: 1px solid var(--border);
+  }
+  .day h3 .muted { font-weight: 400; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+  .card {
+    display: flex; flex-direction: column; gap: 6px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+    transition: transform .2s, filter .2s;
+  }
+  .card-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .card-head a { font-weight: 700; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .9rem; }
+  .card .vendor { color: var(--muted); font-size: .85rem; }
+  .card .name { font-weight: 600; line-height: 1.35; }
+  .card .desc {
+    margin: 0; font-size: .85rem; color: var(--muted); cursor: pointer;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .card .desc.open { display: block; }
+  .badge {
+    display: inline-block; padding: 0 8px; border-radius: 999px; white-space: nowrap;
+    font-size: .72rem; font-weight: 600; color: var(--muted); border: 1px solid var(--border);
+  }
+  .badge.ransom { color: var(--panel); background: var(--error); border-color: var(--error); }
+  .badge.due { color: var(--accent); border-color: var(--accent); }
+  .meter { display: flex; align-items: center; gap: 8px; font-size: .8rem; color: var(--muted); }
+  .meter .bar { flex: 1; height: 6px; background: var(--code); border-radius: 999px; overflow: hidden; }
+  .meter .bar span { display: block; height: 100%; background: var(--chart); border-radius: 0 4px 4px 0; }
+  .cwes { display: flex; flex-wrap: wrap; gap: 4px; }
+  .cwes a { font-size: .72rem; text-decoration: none; padding: 0 6px; border-radius: 4px; background: var(--code); color: var(--muted); }
+  .card-foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .8rem; }
+  .card details summary { cursor: pointer; color: var(--muted); }
+  .card details p { margin: 4px 0 0; }
+
+  /* The weird part: old cards fossilize. --age is in years since the KEV listing. */
+  body.fossils .card {
+    filter: sepia(calc(min(var(--age), 5) * 0.14)) saturate(calc(1 - min(var(--age), 5) * 0.08));
+    transform: rotate(calc(var(--tilt) * min(var(--age), 5) * 0.25deg));
+  }
+  body.fossils .card:hover { filter: none; transform: none; }
+
+  #more { display: block; margin: 24px auto 0; }
+  #more[hidden] { display: none; }
+  #feed-status { text-align: center; color: var(--muted); margin-top: 16px; }
+
+  @media (max-width: 760px) {
+    .top { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .card { transition: none; }
+  }
+</style>
+</head>
+<body class="fossils">
+<main>
+  <header>
+    <div>
+      <h1>kev-scout <span>&#9679;</span> dashboard</h1>
+      <p class="sub" id="asof">The CISA Known Exploited Vulnerabilities catalog, newest first.</p>
+    </div>
+    <div class="nav">
+      <a class="pill" href="/">Ask &rarr;</a>
+      <button class="pill" id="theme" type="button" aria-label="Toggle dark mode"></button>
+    </div>
+  </header>
+
+  <section class="top">
+    <div class="panel horoscope" id="horoscope">
+      <div class="stars"></div>
+      <h2><span class="sign" id="sign"></span><span id="sign-name">Your patch horoscope</span></h2>
+      <div id="reading"><p class="muted">Consulting the stars…</p></div>
+      <div class="fine">Generated daily from real KEV data. Not actual security advice. Probably.</div>
+    </div>
+    <div class="tiles" id="tiles"></div>
+  </section>
+
+  <section>
+    <div class="filters">
+      <input type="search" id="q" placeholder="Filter by CVE, vendor, product, or name…" maxlength="100">
+      <label><input type="checkbox" id="ransom"> Ransomware-linked only</label>
+      <label title="Old cards yellow and tilt with age"><input type="checkbox" id="fossil" checked> Fossilize old cards</label>
+      <span class="muted" id="count"></span>
+    </div>
+    <div id="feed"></div>
+    <div id="feed-status"></div>
+    <button class="pill" id="more" type="button" hidden>Load more</button>
+  </section>
+</main>
+
+<script>
+// --- Helpers ----------------------------------------------------------------
+// KEV text comes from CISA, so it is only ever set with textContent (via el).
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c != null));
+  return node;
+}
+const fmt = new Intl.NumberFormat();
+const pct = (x) => (Math.floor(x * 1000) / 10).toFixed(1);  // round down: never a certain 100%
+const parseDay = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const today = new Date(); today.setHours(0, 0, 0, 0);
+const daysBetween = (a, b) => Math.round((b - a) / 864e5);
+const longDate = (s) => parseDay(s).toLocaleDateString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric" });
+const nvd = (id) => `https://nvd.nist.gov/vuln/detail/${id}`;
+
+// --- Theme toggle (same behaviour as the ask page) --------------------------
+const themeEl = document.getElementById("theme");
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const isDark = () => (document.documentElement.dataset.theme ?? (darkQuery.matches ? "dark" : "light")) === "dark";
+const showThemeLabel = () => { themeEl.textContent = isDark() ? "☀ Light" : "☾ Dark"; };
+themeEl.addEventListener("click", () => {
+  const next = isDark() ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("theme", next); } catch {}
+  showThemeLabel();
+});
+darkQuery.addEventListener("change", showThemeLabel);
+showThemeLabel();
+
+// --- Stats: tiles, horoscope -----------------------------------------
+async function loadStats() {
+  const res = await fetch("/api/stats");
+  if (!res.ok) throw new Error(`stats: HTTP ${res.status}`);
+  const s = await res.json();
+
+  if (s.as_of) document.getElementById("asof").textContent =
+    `The CISA Known Exploited Vulnerabilities catalog, newest first. Latest addition ${longDate(s.as_of)}.`;
+
+  const share = s.total ? Math.round((s.ransomware / s.total) * 100) : 0;
+  const tile = (value, label, extra) => el("div", { className: "panel tile" },
+    el("div", { className: "value", textContent: value }), el("div", { className: "label", textContent: label }), extra);
+  const fossil = s.fossil;
+  document.getElementById("tiles").replaceChildren(
+    tile(fmt.format(s.total), "vulnerabilities known to be exploited"),
+    tile(fmt.format(s.last_30_days), "added in the last 30 days"),
+    tile(fmt.format(s.ransomware), `linked to ransomware (${share}%)`),
+    fossil
+      ? tile(fossil.cve_id.split("-")[1], "oldest fossil in the catalog",
+          el("div", { className: "fine" }, el("a", { href: nvd(fossil.cve_id), target: "_blank", rel: "noopener", textContent: fossil.cve_id }),
+            ` · ${fossil.vendor_project} ${fossil.product}, listed ${fossil.date_added.slice(0, 4)}`))
+      : tile(fmt.format(s.open_deadlines), "federal deadlines still open"),
+  );
+
+  drawHoroscope(s.horoscope);
+}
+
+// --- The weird part: a daily patch horoscope ---------------------------------
+const SIGNS = [ // [name, glyph, last day of the sign as MMDD]
+  ["Capricorn", "♑", 119], ["Aquarius", "♒", 218], ["Pisces", "♓", 320], ["Aries", "♈", 419],
+  ["Taurus", "♉", 520], ["Gemini", "♊", 620], ["Cancer", "♋", 722], ["Leo", "♌", 822],
+  ["Virgo", "♍", 922], ["Libra", "♎", 1022], ["Scorpio", "♏", 1121], ["Sagittarius", "♐", 1221], ["Capricorn", "♑", 1231],
+];
+const OMENS = [
+  "A firmware update you postponed will visit you in a dream. Let it in.",
+  "Today favours inventory over heroics. Count your appliances; one of them is lying.",
+  "Beware of anything with “Gateway” in its name.",
+  "An old VPN concentrator remembers you fondly. The feeling is not mutual.",
+  "Rotate one credential you have been avoiding. You know the one.",
+  "The default password is not a love language.",
+  "Someone in finance will forward you a PDF. Do not open the PDF.",
+  "Your backups are restorable. Probably. Find out before Saturn does.",
+  "A change freeze is coming. Patch like the wind before it lands.",
+  "The intern’s test server is more internet-facing than you think.",
+];
+const LUCKY_COLOURS = ["CVSS 9.8 red", "patch-Tuesday blue", "end-of-life beige", "zero-day black", "compliance green"];
+
+// Same reading all day: a tiny seeded random from today's date.
+function seededRandom(seedText) {
+  let h = 2166136261;
+  for (const c of seedText) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return () => ((h = Math.imul(h ^ (h >>> 15), 2246822507), h ^= h >>> 13, (h >>> 0) / 4294967296));
+}
+
+function drawHoroscope(h) {
+  const md = (today.getMonth() + 1) * 100 + today.getDate();
+  const [name, glyph] = SIGNS.find(([, , end]) => md <= end);
+  const rand = seededRandom(today.toDateString());
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  document.getElementById("sign").textContent = glyph;
+  document.getElementById("sign-name").textContent = `${name} season · your patch horoscope`;
+
+  const lines = [];
+  if (h.hot_vendor) lines.push(`The stars are crowded around ${h.hot_vendor.name} this month: ${h.hot_vendor.count} new known-exploited ${h.hot_vendor.count === 1 ? "entry" : "entries"}. Avoid eye contact with its update server.`);
+  if (h.lucky_cve) lines.push([`Your lucky number is `, el("a", { href: nvd(h.lucky_cve.cve_id), target: "_blank", rel: "noopener", textContent: h.lucky_cve.cve_id }),
+    `. With an EPSS of ${pct(h.lucky_cve.epss)}%, someone else is feeling lucky too.`]);
+  if (h.calm_vendor) {
+    const quiet = daysBetween(parseDay(h.calm_vendor.since), today);
+    lines.push(`${h.calm_vendor.name} has been silent for ${quiet} days. Do not trust the silence.`);
+  }
+  const first = pick(OMENS);
+  let second = pick(OMENS);
+  while (second === first) second = pick(OMENS);
+  lines.push(first, second);
+
+  document.getElementById("reading").replaceChildren(
+    ...lines.map((l) => el("p", {}, ...(Array.isArray(l) ? l : [l]))),
+    el("p", { className: "muted", textContent: `Lucky colour: ${pick(LUCKY_COLOURS)}.` }));
+}
+
+// --- Feed: KEV cards grouped by date ----------------------------------------
+const PAGE = 60;
+let offset = 0, total = 0, loading = false, lastDay = null, lastGrid = null, generation = 0;
+const feed = document.getElementById("feed");
+const moreEl = document.getElementById("more");
+const statusEl = document.getElementById("feed-status");
+const qEl = document.getElementById("q");
+const ransomEl = document.getElementById("ransom");
+
+async function loadMore() {
+  if (loading) return;
+  loading = true;
+  const gen = generation;
+  statusEl.textContent = "Loading…";
+  try {
+    const params = new URLSearchParams({ offset, limit: PAGE });
+    if (qEl.value.trim()) params.set("q", qEl.value.trim());
+    if (ransomEl.checked) params.set("ransomware", "true");
+    const res = await fetch(`/api/kev?${params}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const page = await res.json();
+    if (gen !== generation) return;  // the filters changed while this was loading
+    total = page.total;
+    offset += page.results.length;
+    for (const k of page.results) addCard(k);
+    document.getElementById("count").textContent = `${fmt.format(total)} ${total === 1 ? "entry" : "entries"}`;
+    statusEl.textContent = total === 0 ? "Nothing matches. The catalog is clean in that direction." : "";
+    moreEl.hidden = offset >= total;
+  } catch (err) {
+    statusEl.textContent = `Could not load KEV entries (${err.message}).`;
+  } finally {
+    loading = false;
+  }
+}
+
+function addCard(k) {
+  if (k.date_added !== lastDay) {
+    lastDay = k.date_added;
+    lastGrid = el("div", { className: "grid" });
+    const ago = daysBetween(parseDay(k.date_added), today);
+    const when = ago === 0 ? "today" : ago === 1 ? "yesterday" : ago < 60 ? `${ago} days ago` : "";
+    feed.append(el("section", { className: "day" },
+      el("h3", {}, longDate(k.date_added), when ? el("span", { className: "muted", textContent: ` · ${when}` }) : null),
+      lastGrid));
+  }
+  lastGrid.append(card(k));
+}
+
+function card(k) {
+  const added = parseDay(k.date_added);
+  const ageYears = daysBetween(added, today) / 365.25;
+  const cveYear = Number(k.cve_id.split("-")[1]);
+  const slept = added.getFullYear() - cveYear;  // years from CVE to being caught in the wild
+  const dueIn = k.due_date ? daysBetween(today, parseDay(k.due_date)) : null;
+
+  const badges = [];
+  if (k.ransomware) badges.push(el("span", { className: "badge ransom", textContent: "ransomware" }));
+  if (dueIn !== null && dueIn >= 0) badges.push(el("span", { className: "badge due", textContent: dueIn === 0 ? "due today" : `due in ${dueIn}d` }));
+  if (slept >= 5) badges.push(el("span", { className: "badge", title: `CVE from ${cveYear}, listed as exploited in ${added.getFullYear()}`, textContent: `💤 slept ${slept} yrs` }));
+
+  const desc = el("p", { className: "desc", textContent: k.short_description, title: "Click to expand" });
+  desc.addEventListener("click", () => desc.classList.toggle("open"));
+
+  const meter = k.epss == null ? el("div", { className: "meter", textContent: "No EPSS score" }) : (() => {
+    const fill = el("span");
+    fill.style.width = `${Math.max(k.epss * 100, 1)}%`;
+    return el("div", { className: "meter", title: `Higher than ${pct(k.percentile)}% of all CVEs` },
+      el("span", { textContent: "EPSS" }), el("div", { className: "bar" }, fill), el("span", { textContent: `${pct(k.epss)}%` }));
+  })();
+
+  const cwes = k.cwes.length ? el("div", { className: "cwes" }, ...k.cwes.map((c) => {
+    const n = /^CWE-(\d+)$/.exec(c);
+    return n ? el("a", { href: `https://cwe.mitre.org/data/definitions/${n[1]}.html`, target: "_blank", rel: "noopener", textContent: c })
+             : el("span", { textContent: c });
+  })) : null;
+
+  const askHref = `/?q=${encodeURIComponent(`Tell me about ${k.cve_id}: how likely is exploitation, and what related ATT&CK techniques should I watch for?`)}`;
+
+  const node = el("article", { className: "card" },
+    el("div", { className: "card-head" }, el("a", { href: nvd(k.cve_id), target: "_blank", rel: "noopener", textContent: k.cve_id }), ...badges),
+    el("div", { className: "vendor", textContent: `${k.vendor_project} · ${k.product}` }),
+    el("div", { className: "name", textContent: k.vulnerability_name }),
+    desc,
+    meter,
+    cwes,
+    el("div", { className: "card-foot" },
+      el("details", {}, el("summary", { textContent: "Required action" }), el("p", { textContent: k.required_action })),
+      el("a", { href: askHref, textContent: "Ask kev-scout →" })));
+
+  // Fossilization inputs: age in years, and a tilt direction that is stable per CVE.
+  node.style.setProperty("--age", ageYears.toFixed(2));
+  node.style.setProperty("--tilt", (k.cve_id.length % 2 ? 1 : -1) * (1 + (Number(k.cve_id.slice(-1)) % 3)));
+  return node;
+}
+
+function resetFeed() {
+  generation++;
+  offset = 0; total = 0; lastDay = null; lastGrid = null; loading = false;
+  feed.replaceChildren();
+  moreEl.hidden = true;
+  loadMore();
+}
+
+let debounce;
+qEl.addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(resetFeed, 250); });
+ransomEl.addEventListener("change", resetFeed);
+document.getElementById("fossil").addEventListener("change", (e) => document.body.classList.toggle("fossils", e.target.checked));
+moreEl.addEventListener("click", loadMore);
+// Load the next page when the button scrolls into view.
+new IntersectionObserver((entries) => { if (entries[0].isIntersecting && !moreEl.hidden) loadMore(); }).observe(moreEl);
+
+// A filter can arrive in the URL (/dashboard?q=ivanti), so filtered views can be shared.
+qEl.value = new URLSearchParams(location.search).get("q") ?? "";
+
+loadStats().catch((err) => {
+  document.getElementById("reading").replaceChildren(el("p", { className: "muted", textContent: `The stars are unavailable (${err.message}).` }));
+});
+loadMore();
+</script>
+</body>
+</html>

@@ -4,17 +4,35 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kev-scout</title>
+<script>
+  // Apply a saved theme before the page paints, so it doesn't flash the other one.
+  try {
+    const saved = localStorage.getItem("theme");
+    if (saved) document.documentElement.dataset.theme = saved;
+  } catch {}
+</script>
 <style>
   :root {
     --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
     --border: #e2e2dc; --accent: #b4441f; --code: #f0efe9; --error: #a61b1b;
   }
+  /* Dark colors: follow the system unless the toggle chose light, or force them when it chose dark. */
   @media (prefers-color-scheme: dark) {
-    :root {
+    :root:not([data-theme="light"]) {
       --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
       --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
     }
   }
+  :root[data-theme="dark"] {
+    --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
+    --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
+  }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  #theme, #dash {
+    padding: 4px 10px; font-size: .85rem; font-weight: 400; white-space: nowrap; text-decoration: none; border-radius: 8px;
+    color: var(--muted); background: transparent; border: 1px solid var(--border);
+  }
+  #theme:hover, #dash:hover { color: var(--text); border-color: var(--muted); }
   * { box-sizing: border-box; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
@@ -58,6 +76,34 @@
     background: var(--code); border-top: 1px solid var(--border);
     font-size: .8rem; border-radius: 0 0 8px 8px;
   }
+  /* Tool result cards */
+  .digest { margin-left: 8px; color: var(--accent); font-weight: 600; }
+  .digest.bad { color: var(--error); }
+  .result { padding: 12px; border-top: 1px solid var(--border); }
+  .result p { margin: 0 0 8px; }
+  .result a { color: var(--accent); }
+  .muted { color: var(--muted); }
+  .tool-error { color: var(--error); }
+  .badge {
+    display: inline-block; padding: 0 8px; border-radius: 999px; white-space: nowrap;
+    font-size: .75rem; font-weight: 600; color: var(--muted); border: 1px solid var(--border);
+  }
+  .badge.kev { color: var(--accent); border-color: var(--accent); }
+  .badge.ransom { color: var(--panel); background: var(--error); border-color: var(--error); }
+  .epss-head { display: flex; gap: 8px; align-items: center; }
+  .epss-value { font-size: 2rem; font-weight: 700; line-height: 1.2; margin: 4px 0; }
+  .bar { height: 8px; margin-bottom: 8px; background: var(--code); border-radius: 999px; overflow: hidden; }
+  .bar > span { display: block; height: 100%; background: var(--accent); }
+  .table-wrap { overflow-x: auto; }  /* the table scrolls on a phone instead of widening the page */
+  .kev-table { width: 100%; min-width: 560px; border-collapse: collapse; font-size: .85rem; }
+  .kev-table th, .kev-table td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
+  .kev-table th { color: var(--muted); font-weight: 600; }
+  .nowrap { white-space: nowrap; }
+  .doc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+  .doc-list p { margin: 2px 0 0; font-size: .85rem; }
+  details.raw { margin-top: 8px; background: transparent; border: 0; }
+  details.raw summary { padding: 4px 0; color: var(--muted); font-size: .8rem; }
+  details.raw pre { border: 1px solid var(--border); border-radius: 8px; }
   #answer {
     background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
     padding: 4px 18px;
@@ -70,8 +116,16 @@
 </head>
 <body>
 <main>
-  <h1>kev-scout <span>&#9679;</span></h1>
-  <p class="sub">What do I patch first? Answers cite the CVE and ATT&amp;CK IDs they used.</p>
+  <header>
+    <div>
+      <h1>kev-scout <span>&#9679;</span></h1>
+      <p class="sub">What do I patch first? Answers cite the CVE and ATT&amp;CK IDs they used.</p>
+    </div>
+    <div style="display:flex; gap:8px">
+      <a id="dash" href="/dashboard">Dashboard &rarr;</a>
+      <button id="theme" type="button" aria-label="Toggle dark mode"></button>
+    </div>
+  </header>
 
   <form id="form">
     <textarea id="question" rows="2" maxlength="2000" required
@@ -88,7 +142,7 @@
   <div id="tools"></div>
   <div id="answer"></div>
 
-  <footer>Small local model over point-in-time data. Check every claim before acting on it.</footer>
+  <!-- <footer>Small local model over point-in-time data. Check every claim before acting on it.</footer> -->
 </main>
 
 <script>
@@ -98,6 +152,20 @@ const submitEl = document.getElementById("submit");
 const statusEl = document.getElementById("status");
 const toolsEl = document.getElementById("tools");
 const answerEl = document.getElementById("answer");
+
+// Dark mode toggle. With no saved choice, the page follows the system setting.
+const themeEl = document.getElementById("theme");
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const isDark = () => (document.documentElement.dataset.theme ?? (darkQuery.matches ? "dark" : "light")) === "dark";
+const showThemeLabel = () => { themeEl.textContent = isDark() ? "☀ Light" : "☾ Dark"; };
+themeEl.addEventListener("click", () => {
+  const next = isDark() ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("theme", next); } catch {}
+  showThemeLabel();
+});
+darkQuery.addEventListener("change", showThemeLabel);
+showThemeLabel();
 
 // Each tool call gets a row; the result fills in when it arrives.
 let toolRows = [];
@@ -193,7 +261,9 @@ function handleEvent({ event, data }) {
   } else if (event === "tool_result") {
     const row = toolRows.findLast((r) => r.tool === data.tool && !r.done);
     if (row) {
-      row.pre.textContent = JSON.stringify(data.result, null, 2);
+      row.body.replaceChildren(renderResult(data.tool, data.result));
+      row.digest.textContent = digest(data.tool, data.result);
+      row.digest.classList.toggle("bad", Boolean(data.result?.error));
       row.done = true;
     }
     setStatus("Thinking…");
@@ -209,19 +279,105 @@ function handleEvent({ event, data }) {
 }
 
 function addToolRow(tool, args) {
-  const details = document.createElement("details");
-  const summary = document.createElement("summary");
-  const name = document.createElement("code");
-  name.textContent = tool;
-  const argSpan = document.createElement("span");
-  argSpan.className = "args";
-  argSpan.textContent = " " + JSON.stringify(args);
-  summary.append(name, argSpan);
-  const pre = document.createElement("pre");
-  pre.textContent = "waiting for result…";
-  details.append(summary, pre);
-  toolsEl.append(details);
-  return { tool, pre, done: false };
+  const digestEl = el("span", { className: "digest" });
+  const body = el("div", { className: "result" }, el("span", { className: "muted", textContent: "waiting for result…" }));
+  const summary = el("summary", {},
+    el("code", { textContent: tool }),
+    el("span", { className: "args", textContent: " " + JSON.stringify(args) }),
+    digestEl);
+  toolsEl.append(el("details", {}, summary, body));
+  return { tool, body, digest: digestEl, done: false };
+}
+
+// --- Tool result cards ---------------------------------------------------
+// Result text comes from CISA and MITRE data, so it is only ever set with
+// textContent (via el), never innerHTML.
+
+// el("a", { href, textContent }, ...children): createElement plus properties and children.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c != null));
+  return node;
+}
+
+function badge(text, kind = "") {
+  return el("span", { className: `badge ${kind}`, textContent: text });
+}
+
+// A link for a CVE or ATT&CK ID; anything else stays plain text.
+function idLink(id) {
+  let href = null;
+  if (/^CVE-\d{4}-\d{4,}$/.test(id)) href = `https://nvd.nist.gov/vuln/detail/${id}`;
+  const t = /^(T\d{4})(?:\.(\d{3}))?$/.exec(id);
+  if (t) href = `https://attack.mitre.org/techniques/${t[1]}${t[2] ? "/" + t[2] : ""}/`;
+  return href
+    ? el("a", { href, target: "_blank", rel: "noopener", textContent: id })
+    : el("span", { textContent: id });
+}
+
+// Round down, so 0.99999 shows as 99.9% and never as a certain 100%.
+const pct = (x) => (Math.floor(x * 1000) / 10).toFixed(1);
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : word.endsWith("h") ? "es" : "s"}`;
+
+// One-line summary shown next to the tool name, so a collapsed row still says something.
+function digest(tool, r) {
+  if (!r || r.error) return "error";
+  if (tool === "epss_score") return r.found ? `${pct(r.epss)}%${r.in_kev ? " · in KEV" : ""}` : "not found";
+  if (tool === "filter_kev") return plural(r.count ?? 0, "match");
+  if (tool === "search_docs") return plural(r.results?.length ?? 0, "result");
+  return "";
+}
+
+function renderResult(tool, result) {
+  const json = JSON.stringify(result, null, 2);
+  const renderers = { epss_score: renderEpss, filter_kev: renderKev, search_docs: renderDocs };
+  let view = null;
+  if (result?.error) {
+    view = el("p", { className: "tool-error", textContent: result.error });
+  } else if (renderers[tool]) {
+    try { view = renderers[tool](result); } catch { view = null; }  // unexpected shape: show JSON
+  }
+  if (!view) return el("pre", { textContent: json });
+  return el("div", {}, view,
+    el("details", { className: "raw" }, el("summary", { textContent: "raw JSON" }), el("pre", { textContent: json })));
+}
+
+function renderEpss(r) {
+  if (!r.found) return el("p", { className: "muted", textContent: `No EPSS score for ${r.cve_id}.` });
+  const fill = el("span");
+  fill.style.width = `${Math.max(r.epss * 100, 1)}%`;  // keep a sliver visible for tiny scores
+  return el("div", {},
+    el("div", { className: "epss-head" }, idLink(r.cve_id), r.in_kev ? badge("In KEV", "kev") : null),
+    el("div", { className: "epss-value", textContent: `${pct(r.epss)}%` }),
+    el("div", { className: "bar" }, fill),
+    el("p", { className: "muted", textContent:
+      `chance of exploitation in the next 30 days · top ${Math.max(100 - r.percentile * 100, 0.1).toFixed(1)}% of all CVEs · scored ${r.score_date}` }));
+}
+
+function renderKev(r) {
+  if (!r.results.length) return el("p", { className: "muted", textContent: "No matching KEV entries." });
+  const note = r.count > r.results.length
+    ? `${r.count} matches, showing the newest ${r.results.length}`
+    : plural(r.count, "match");
+  const head = el("tr", {}, ...["CVE", "Product", "Name", "Added", ""].map((h) => el("th", { textContent: h })));
+  const rows = r.results.map((k) => el("tr", {},
+    el("td", { className: "nowrap" }, idLink(k.cve_id)),
+    el("td", { textContent: `${k.vendor_project} ${k.product}` }),
+    el("td", { textContent: k.vulnerability_name }),
+    el("td", { className: "nowrap", textContent: k.date_added }),
+    el("td", {}, k.ransomware_use === "Known" ? badge("ransomware", "ransom") : null)));
+  return el("div", {},
+    el("p", { className: "muted", textContent: note }),
+    el("div", { className: "table-wrap" },
+      el("table", { className: "kev-table" }, el("thead", {}, head), el("tbody", {}, ...rows))));
+}
+
+function renderDocs(r) {
+  if (!r.results.length) return el("p", { className: "muted", textContent: "No matching documents." });
+  return el("ul", { className: "doc-list" }, ...r.results.map((d) => el("li", {},
+    el("div", {}, badge(d.source === "kev" ? "KEV" : "ATT&CK"), " ", idLink(d.id), " ", el("strong", { textContent: d.title })),
+    el("p", { className: "muted", textContent: d.snippet }))));
 }
 
 function setStatus(text, isError = false) {
@@ -267,6 +423,13 @@ function renderMarkdown(text) {
   }
   if (list) html.push(`<ul>${list.join("")}</ul>`);
   return html.join("");
+}
+
+// A question can arrive in the URL (/?q=...), e.g. from the dashboard's "Ask kev-scout" links.
+const askedInUrl = new URLSearchParams(location.search).get("q");
+if (askedInUrl) {
+  questionEl.value = askedInUrl.slice(0, 2000);
+  form.requestSubmit();
 }
 </script>
 </body>
