@@ -3,17 +3,18 @@
     uv run --env-file .env uvicorn app.main:app --reload
 """
 
+import json
 import os
 import urllib.error
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from app.agent import ask
+from app.agent import ask, ask_events
 
 pool = ConnectionPool(os.environ.get("DATABASE_URL", ""), min_size=1, max_size=4, open=False)
 
@@ -55,10 +56,32 @@ def ask_endpoint(request: AskRequest) -> AskResponse:
     try:
         with pool.connection(timeout=10) as conn:
             return ask(conn, request.question)
-    except urllib.error.HTTPError as e:  # the chat or embedding API answered with an error (bad key, model, quota)
-        raise HTTPException(502, f"model API error {e.code} from {e.url}: {e.read()[:300].decode(errors='replace')}")
-    except urllib.error.URLError as e:
-        raise HTTPException(502, f"model server unavailable: {e.reason}")
+    except urllib.error.URLError as e:  # includes HTTPError: bad key, model, quota, or API down
+        raise HTTPException(502, api_error_message(e))
+
+
+def api_error_message(e):
+    if isinstance(e, urllib.error.HTTPError):  # the chat or embedding API answered with an error
+        return f"model API error {e.code} from {e.url}: {e.read()[:300].decode(errors='replace')}"
+    if isinstance(e, urllib.error.URLError):
+        return f"model server unavailable: {e.reason}"
+    return f"{type(e).__name__}: {e}"
+
+
+@app.post("/ask/stream")
+def ask_stream_endpoint(request: AskRequest):
+    """Same as /ask, as server-sent events: tool_call, tool_result, token, done, or error."""
+
+    def events():
+        try:
+            with pool.connection(timeout=10) as conn:
+                for event, data in ask_events(conn, request.question):
+                    yield f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+        except Exception as e:  # the 200 status is already sent, so report errors as an event
+            yield f"event: error\ndata: {json.dumps({'message': api_error_message(e)})}\n\n"
+
+    # A sync generator: Starlette runs it in a thread pool, like the plain-def endpoints.
+    return StreamingResponse(events(), media_type="text/event-stream")
 
 
 INDEX_HTML = Path(__file__).parent / "static" / "index.html"

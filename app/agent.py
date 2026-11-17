@@ -126,8 +126,11 @@ def run_tool(conn, name, arguments):
         return {"error": f"{type(e).__name__}: {e}"}
 
 
-def ask(conn, question):
-    """Answer a question. Returns the answer and every tool call made, for evaluation."""
+def ask_events(conn, question):
+    """Run the agent loop, yielding (event, data) as it goes.
+
+    Events: tool_call, tool_result, token (the answer text), done.
+    """
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": question},
@@ -147,7 +150,10 @@ def ask(conn, question):
         )
 
         if not tool_calls:
-            return {"answer": message.get("content") or "", "tool_calls": trace}
+            answer = message.get("content") or ""
+            yield "token", {"text": answer}
+            yield "done", {"answer": answer, "tool_calls": trace}
+            return
 
         for call in tool_calls:
             name = call["function"]["name"]
@@ -158,7 +164,9 @@ def ask(conn, question):
                 arguments = {}
             if not isinstance(arguments, dict):
                 arguments = {}
+            yield "tool_call", {"tool": name, "arguments": arguments}
             result = run_tool(conn, name, arguments)
+            yield "tool_result", {"tool": name, "result": result}
             trace.append({"tool": name, "arguments": arguments, "result": result})
             messages.append(
                 {
@@ -168,7 +176,16 @@ def ask(conn, question):
                 }
             )
 
-    return {"answer": "Stopped: too many tool calls without an answer.", "tool_calls": trace}
+    answer = "Stopped: too many tool calls without an answer."
+    yield "token", {"text": answer}
+    yield "done", {"answer": answer, "tool_calls": trace}
+
+
+def ask(conn, question):
+    """Answer a question. Returns the answer and every tool call made, for evaluation."""
+    for event, data in ask_events(conn, question):
+        if event == "done":
+            return data
 
 
 def main():
