@@ -110,6 +110,10 @@
   }
   #answer:empty { display: none; }
   #answer a { color: var(--accent); }
+  #answer h3, #answer h4 { margin: 16px 0 6px; }
+  #answer hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+  #answer blockquote { margin: 10px 0; padding: 2px 12px; border-left: 3px solid var(--border); color: var(--muted); }
+  #answer .table-wrap { margin: 8px 0; }
   code { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
   footer { margin-top: 40px; color: var(--muted); font-size: .8rem; }
   /* Corner links: the GitHub repo (top right) and the powered-by badge (bottom right).
@@ -410,9 +414,10 @@ async function errorText(res) {
   }
 }
 
-// Minimal markdown: paragraphs, bullet lists, **bold**, `code`, plus links
-// for CVE and ATT&CK IDs. Everything is HTML-escaped first, because the answer
-// can echo text from the data sources and must never run as HTML.
+// Minimal markdown: paragraphs, headings, bullet and numbered lists, tables,
+// blockquotes, horizontal rules, **bold**, `code`, plus links for CVE and
+// ATT&CK IDs. Everything is HTML-escaped first, because the answer can echo
+// text from the data sources and must never run as HTML.
 function renderMarkdown(text) {
   const escape = (s) => s.replace(/[&<>"']/g, (c) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
@@ -425,19 +430,64 @@ function renderMarkdown(text) {
     .replace(/\b(T\d{4})(?:\.(\d{3}))?\b/g, (m, base, sub) =>
       `<a href="https://attack.mitre.org/techniques/${base}${sub ? "/" + sub : ""}/" target="_blank" rel="noopener">${m}</a>`);
 
+  // Tables: a header row, a |---|---| divider row, then body rows.
+  const isRow = (l) => /^\s*\|.*\|\s*$/.test(l);
+  const isDivider = (l) => l.includes("-") && /^[\s|:-]+$/.test(l);
+  const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  const table = (head, body) =>
+    `<div class="table-wrap"><table class="kev-table"><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead>` +
+    `<tbody>${body.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+
+  const lines = text.split("\n");
+  // Some models put blank lines between table rows, so look past them.
+  const nextNonBlank = (i) => {
+    for (let j = i + 1; j < lines.length; j++) if (lines[j].trim()) return j;
+    return -1;
+  };
+
   const html = [];
-  let list = null;
-  for (const line of text.split("\n")) {
-    const item = line.match(/^\s*[*-]\s+(.*)$/);
-    if (item) {
-      if (!list) { list = []; }
-      list.push(`<li>${inline(item[1])}</li>`);
+  let list = null;  // { tag: "ul" | "ol", items: [] } while inside a list
+  const endList = () => {
+    if (list) { html.push(`<${list.tag}>${list.items.join("")}</${list.tag}>`); list = null; }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    const divider = nextNonBlank(i);
+    if (isRow(line) && divider !== -1 && isDivider(lines[divider])) {
+      endList();
+      const body = [];
+      i = divider;
+      for (let j = divider + 1; j < lines.length; j++) {
+        if (!lines[j].trim()) continue;
+        if (!isRow(lines[j])) break;
+        body.push(cells(lines[j]));
+        i = j;
+      }
+      html.push(table(cells(line), body));
       continue;
     }
-    if (list) { html.push(`<ul>${list.join("")}</ul>`); list = null; }
-    if (line.trim()) html.push(`<p>${inline(line)}</p>`);
+
+    const bullet = line.match(/^\s*[*-]\s+(.*)$/);
+    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (bullet || numbered) {
+      const tag = bullet ? "ul" : "ol";
+      if (list && list.tag !== tag) endList();
+      if (!list) list = { tag, items: [] };
+      list.items.push(`<li>${inline((bullet || numbered)[1])}</li>`);
+      continue;
+    }
+    endList();
+
+    const heading = line.match(/^\s*(#{1,6})\s+(.*)$/);
+    const quote = line.match(/^\s*>\s?(.*)$/);
+    if (heading) html.push(heading[1].length <= 3 ? `<h3>${inline(heading[2])}</h3>` : `<h4>${inline(heading[2])}</h4>`);
+    else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) html.push("<hr>");
+    else if (quote) html.push(`<blockquote>${inline(quote[1])}</blockquote>`);
+    else if (line.trim()) html.push(`<p>${inline(line)}</p>`);
   }
-  if (list) html.push(`<ul>${list.join("")}</ul>`);
+  endList();
   return html.join("");
 }
 
