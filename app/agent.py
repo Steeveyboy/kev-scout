@@ -8,10 +8,21 @@ import json
 import os
 import sys
 import urllib.request
+from datetime import date
 
 import psycopg
 
 from app.tools import epss_score, filter_kev, search_docs
+
+# LangSmith tracing for local development only. It is a dev dependency, so the
+# deployed image does not have it and the decorators below do nothing there.
+# Locally, traces are sent only when LANGSMITH_TRACING=true.
+try:
+    from langsmith import traceable
+except ImportError:
+
+    def traceable(**kwargs):
+        return lambda func: func
 
 # Any OpenAI-compatible base URL (the part before /chat/completions):
 #   Ollama:    http://localhost:11434/v1  (no key needed)
@@ -92,6 +103,12 @@ TOOL_FUNCTIONS = {
 }
 
 
+def without_conn(inputs):
+    """Leave the database connection out of the traced inputs."""
+    return {k: v for k, v in inputs.items() if k != "conn"}
+
+
+@traceable(run_type="llm", metadata={"ls_provider": "openai", "ls_model_name": CHAT_MODEL})
 def chat(messages):
     """One OpenAI-style chat completion. Returns the assistant message."""
     body = json.dumps(
@@ -113,6 +130,7 @@ def chat(messages):
         return json.load(resp)["choices"][0]["message"]
 
 
+@traceable(run_type="tool", process_inputs=without_conn)
 def run_tool(conn, name, arguments):
     func = TOOL_FUNCTIONS.get(name)
     if func is None:
@@ -126,13 +144,32 @@ def run_tool(conn, name, arguments):
         return {"error": f"{type(e).__name__}: {e}"}
 
 
+def system_prompt(conn):
+    """The system prompt, plus today's date and how fresh the KEV data is,
+    so the model can resolve "last week" and say when the data is too old."""
+    # BASELINE EVAL: date and data freshness commented out to measure their effect.
+    data_until = conn.execute("SELECT max(date_added) FROM kev").fetchone()[0]
+    return (
+        SYSTEM_PROMPT
+        + f"\n\nToday is {date.today()}. The KEV data was last updated on {data_until}; "
+        "entries added after that date are not in it. Say so when a question asks about a later period."
+    )
+    return SYSTEM_PROMPT
+
+
+def last_event_data(events):
+    """Trace output for the generator: the final 'done' event's data."""
+    return events[-1][1] if events else {}
+
+
+@traceable(run_type="chain", name="kev-scout", process_inputs=without_conn, reduce_fn=last_event_data)
 def ask_events(conn, question):
     """Run the agent loop, yielding (event, data) as it goes.
 
     Events: tool_call, tool_result, token (the answer text), done.
     """
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt(conn)},
         {"role": "user", "content": question},
     ]
     trace = []

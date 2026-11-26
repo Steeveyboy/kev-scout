@@ -226,3 +226,6 @@ __marimo__/
 data/raw/**
 !data/raw/*/
 !data/raw/**/.gitkeep
+
+# Eval outputs (evals/run.py)
+evals/results/

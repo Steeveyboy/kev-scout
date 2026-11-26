@@ -1,0 +1,3 @@
+{"id": "kev-last-week", "question": "Review all of the KEV vulnerabilities added in the last week.", "window_days": 7}
+{"id": "kev-past-7-days", "question": "Which vulnerabilities did CISA add to the KEV catalog in the past 7 days?", "window_days": 7}
+{"id": "kev-vendor-30-days", "question": "Were any Cisco vulnerabilities added to KEV in the last 30 days?", "window_days": 30, "vendor": "cisco"}
