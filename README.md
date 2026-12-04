@@ -28,16 +28,29 @@ flowchart LR
  
 | Component | Role |
 | --- | --- |
-| **FastAPI app** | `/ask` runs a single LLM loop with three tools; `/healthz` and `/readyz` for probes |
+| **FastAPI app** | `/ask` runs a single LLM loop with four tools; `/healthz` and `/readyz` for probes |
 | **Ollama** | Serves a small chat model and `nomic-embed-text`, in-cluster |
 | **Postgres + pgvector** | Holds KEV and EPSS as tables and ATT&CK/KEV text as embeddings |
 | **Ingest Job** | One-off, idempotent load of the data snapshots |
  
 Agent tools:
  
-- `filter_kev`: structured filter by vendor, product, and date
+- `prioritize`: ranks KEV entries by what to patch first (ransomware use, then EPSS, then earliest due date) and returns the facts behind each rank
+- `filter_kev`: structured filter by vendor, product, date added, ransomware use, CISA due date, and CWE
 - `epss_score`: exploit-probability lookup by CVE ID
 - `search_docs`: semantic search over KEV descriptions and ATT&CK techniques
+
+## Testing and evaluation
+
+Two layers, each checked against something independent:
+
+| Layer | Command | What it checks | Report |
+| --- | --- | --- | --- |
+| **Tools** (deterministic) | `make test` | `filter_kev` and `prioritize` give exactly the count and CVE order that plain Python computes over every row (`tests/oracle.py`) | `data/reports/tool-tests.html` |
+| **Agent** (non-deterministic) | `make verify` | Each question in `evals/cases.jsonl`, run several times: right tool, correct answer, top pick and order, grounding, response time | `evals/results/<time>-<model>.html` |
+
+Because the tools are proven against the oracle, the evals can use the tools as the expected answer: they grade the agent, not the SQL.
+
 ## Data sources
  
 | Source | What it provides |
@@ -61,7 +74,7 @@ To deploy to Google Cloud (GKE Autopilot, chat through an external OpenAI-compat
 - [ ] CI/CD on GitHub Actions with keyless auth to GCP
 - [ ] Air-gapped profile: install bundle, images by digest, default-deny NetworkPolicy
 - [ ] Same chart on GKE Autopilot
-- [ ] Evaluation suite, including indirect prompt-injection tests
+- [ ] Evaluation suite, including indirect prompt-injection tests (in progress: tool, ranking and grounding graders done; prompt injection not started)
 
 ## Limitations
  

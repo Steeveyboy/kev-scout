@@ -44,6 +44,7 @@ cp .env.example .env          # then set the passwords in .env
 | `EMBED_API_ENDPOINT`, `EMBED_API_KEY` | Way A | OpenAI-compatible base URL for embeddings; empty = same as chat |
 | `EMBED_MODEL`, `EMBED_DIM` | Way A | Default `nomic-embed-text`, 768. After a change, run `embed.py --rebuild` |
 | `POSTGRES_PASSWORD` | Way B | Fixed once the compose database volume exists |
+| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY` | Way A | Optional, local development only: traces and `evals.run --langsmith` |
 
 ---
 
@@ -73,9 +74,44 @@ uv run --env-file .env scripts/embed.py             # embed new or changed text 
 
 uv run --env-file .env pytest -q                    # tests (need Postgres + the model APIs)
 
-uv run --env-file .env python -m app.agent "What is the EPSS score for CVE-2021-44228?"
+uv run --env-file .env python -m app.agent "What should I patch first for Fortinet?"
 uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost:8080, API docs at /docs
 ```
+
+The `Makefile` wraps these: `make help` lists the targets.
+
+### Tests and evals
+
+Two kinds of check, both against the local database:
+
+```bash
+make test                          # pytest (alias: make tests)
+make verify                        # agent evals, 3 runs per question, then opens the report
+make verify REPEATS=1              # quicker pass
+
+uv run --env-file .env python -m evals.run --case patch-first-top5 --repeats 5   # one case
+uv run python -m evals.report evals/results/<file>.json                           # redraw an old run's report
+```
+
+| | `make test` | `make verify` |
+| --- | --- | --- |
+| Checks | The tools (`filter_kev`, `prioritize`), which are deterministic | The agent, which is not: the same question can get a different answer each run |
+| Against | `tests/oracle.py`: the same question answered in plain Python over every KEV row | The tools' own results, which `make test` has already checked |
+| Scores | Pass/fail: exact count and every CVE ID, in order | Per run: `correct`, `right_tool`, `recall`, `precision`, `top_pick` and `order` (ranking questions), `grounded`, time |
+| Report | `data/reports/tool-tests.html`: tool rows beside expected rows, mismatches in red | `evals/results/<time>-<model>.html`: one dot per run, a card per run with its tool calls and CVE chips (found, missing, unexpected) |
+| Needs | Postgres with data loaded | Postgres plus the chat model |
+
+Eval questions live in `evals/cases.jsonl`, one JSON object per line. The `kind` decides how the expected answer is built (`evals/graders.py`):
+
+| `kind` | Fields | Expected answer |
+| --- | --- | --- |
+| `recent` (default) | `window_days`, optional `vendor` | SQL for "added in the last N days", with a one-day margin |
+| `filter` | `filter`: `filter_kev` arguments | Every CVE `filter_kev(**filter)` returns |
+| `prioritize` | `filter`, `top` | The first `top` CVEs of `prioritize(**filter)`, in order |
+
+For a `filter` case, pick filters that match a short list (about 15 or fewer), or recall scores the model for not reading out a long one.
+
+Expected answers come from the live data, so compare runs made on the same day and data snapshot.
 
 ---
 
