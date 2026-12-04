@@ -12,7 +12,7 @@ from datetime import date
 
 import psycopg
 
-from app.tools import epss_score, filter_kev, search_docs
+from app.tools import epss_score, filter_kev, prioritize, search_docs
 
 # LangSmith tracing for local development only. It is a dev dependency, so the
 # deployed image does not have it and the decorators below do nothing there.
@@ -35,7 +35,9 @@ MAX_STEPS = 8
 SYSTEM_PROMPT = """You are kev-scout, an assistant that helps defenders decide what to patch first.
 
 Answer only from tool results. Use the tools:
-- filter_kev: list known-exploited vulnerabilities (CISA KEV) by vendor, product, or date added.
+- prioritize: rank KEV entries by what to patch first. Use it for "what should I patch first" questions.
+- filter_kev: list known-exploited vulnerabilities (CISA KEV) by vendor, product, date added,
+  ransomware use, CISA due date, or CWE.
 - epss_score: the probability a CVE is exploited in the next 30 days (FIRST EPSS).
 - search_docs: semantic search over KEV descriptions and MITRE ATT&CK techniques.
 
@@ -58,7 +60,29 @@ TOOLS = [
                     "vendor": {"type": "string", "description": "Vendor name, case-insensitive substring, e.g. 'microsoft'"},
                     "product": {"type": "string", "description": "Product name, case-insensitive substring, e.g. 'exchange'"},
                     "added_since": {"type": "string", "description": "Only entries added to KEV on or after this date, YYYY-MM-DD"},
+                    "ransomware_only": {"type": "boolean", "description": "Only entries known to be used in ransomware campaigns"},
+                    "due_before": {"type": "string", "description": "Only entries whose CISA due date is before this date, YYYY-MM-DD. Today's date means overdue."},
+                    "cwe": {"type": "string", "description": "Only entries with this weakness, e.g. 'CWE-78'"},
                     "limit": {"type": "integer", "description": "Max rows to return, 1-200, default 50"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "prioritize",
+            "description": "Rank KEV entries by what to patch first: ransomware use first, then EPSS "
+            "exploit probability, then earliest CISA due date. Returns the ranking rule and, per CVE, "
+            "the facts behind its rank.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "vendor": {"type": "string", "description": "Vendor name, case-insensitive substring, e.g. 'fortinet'"},
+                    "product": {"type": "string", "description": "Product name, case-insensitive substring"},
+                    "added_since": {"type": "string", "description": "Only entries added to KEV on or after this date, YYYY-MM-DD"},
+                    "ransomware_only": {"type": "boolean", "description": "Only entries known to be used in ransomware campaigns"},
+                    "limit": {"type": "integer", "description": "How many to return, 1-50, default 10"},
                 },
             },
         },
@@ -98,6 +122,7 @@ TOOLS = [
 
 TOOL_FUNCTIONS = {
     "filter_kev": filter_kev,
+    "prioritize": prioritize,
     "epss_score": epss_score,
     "search_docs": search_docs,
 }
@@ -147,14 +172,12 @@ def run_tool(conn, name, arguments):
 def system_prompt(conn):
     """The system prompt, plus today's date and how fresh the KEV data is,
     so the model can resolve "last week" and say when the data is too old."""
-    # BASELINE EVAL: date and data freshness commented out to measure their effect.
     data_until = conn.execute("SELECT max(date_added) FROM kev").fetchone()[0]
     return (
         SYSTEM_PROMPT
         + f"\n\nToday is {date.today()}. The KEV data was last updated on {data_until}; "
         "entries added after that date are not in it. Say so when a question asks about a later period."
     )
-    return SYSTEM_PROMPT
 
 
 def last_event_data(events):

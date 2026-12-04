@@ -21,43 +21,72 @@ EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 CVE_PATTERN = re.compile(r"^CVE-\d{4}-\d{4,}$")
 
 
-def filter_kev(conn, vendor=None, product=None, added_since=None, limit=50):
-    """Structured filter over the kev table. Left as an exercise.
+CWE_PATTERN = re.compile(r"^(?:CWE-)?(\d+)$", re.IGNORECASE)
 
-    Spec (tests/test_tools.py checks this):
-    - vendor, product: optional, case-insensitive substring match
-      ("microsoft" matches "Microsoft"). Use ILIKE.
-    - added_since: optional 'YYYY-MM-DD' string; keep rows with
-      date_added >= added_since.
-    - Any filter left as None is not applied.
-    - Newest first (date_added DESC), at most `limit` rows, limit clamped
-      to 1..200.
-    - Return {"count": <total matches before the limit>,
-              "results": [{"cve_id", "vendor_project", "product",
-                           "vulnerability_name", "date_added" (as
-                           'YYYY-MM-DD' string), "ransomware_use"}, ...]}
-    - Only pass values as %s parameters, never format them into the SQL
-      string: the model chooses these arguments, so treat them as untrusted.
+
+def filter_kev(
+    conn,
+    vendor=None,
+    product=None,
+    added_since=None,
+    ransomware_only=False,
+    due_before=None,
+    cwe=None,
+    limit=50,
+):
+    """Structured filter over the kev table.
+
+    - vendor, product: case-insensitive substring match ("microsoft" matches "Microsoft").
+    - added_since: 'YYYY-MM-DD'; keep rows with date_added >= added_since.
+    - ransomware_only: keep rows CISA marks as used in ransomware campaigns.
+    - due_before: 'YYYY-MM-DD'; keep rows with a CISA due date before it.
+      due_before=today means "overdue".
+    - cwe: one weakness, 'CWE-78' or just '78'; keep rows that list it.
+    - Any filter left as None/False is not applied.
+    - Newest first, at most `limit` rows (clamped to 1..200). "count" is the
+      total before the limit.
+
+    The model chooses these arguments, so they are untrusted: values only
+    ever go in as %s parameters, never into the SQL string.
     """
     limit = max(1, min(int(limit), 200))
+    # Small models often send "" for arguments they mean to leave out.
+    added_since, due_before, cwe = added_since or None, due_before or None, cwe or None
+
+    if cwe is not None:
+        match = CWE_PATTERN.match(str(cwe).strip())
+        if not match:
+            return {"error": "cwe must look like CWE-78 or 78"}
+        cwe = f"CWE-{match.group(1)}"
 
     # Each filter only applies when its value is not NULL; values stay as parameters.
     rows = conn.execute(
         """
         SELECT cve_id, vendor_project, product, vulnerability_name, date_added,
-               ransomware_use, count(*) OVER () AS total
+               due_date, ransomware_use, cwes, count(*) OVER () AS total
         FROM kev
         WHERE (%(vendor)s::text IS NULL OR vendor_project ILIKE '%%' || %(vendor)s || '%%')
           AND (%(product)s::text IS NULL OR product ILIKE '%%' || %(product)s || '%%')
           AND (%(since)s::date IS NULL OR date_added >= %(since)s::date)
+          AND (NOT %(ransomware_only)s OR ransomware_use = 'Known')
+          AND (%(due_before)s::date IS NULL OR due_date < %(due_before)s::date)
+          AND (%(cwe)s::text IS NULL OR %(cwe)s = ANY(cwes))
         ORDER BY date_added DESC, cve_id
         LIMIT %(limit)s
         """,
-        {"vendor": vendor, "product": product, "since": added_since, "limit": limit},
+        {
+            "vendor": vendor,
+            "product": product,
+            "since": added_since,
+            "ransomware_only": bool(ransomware_only),
+            "due_before": due_before,
+            "cwe": cwe,
+            "limit": limit,
+        },
     ).fetchall()
 
     return {
-        "count": rows[0][6] if rows else 0,
+        "count": rows[0][-1] if rows else 0,
         "results": [
             {
                 "cve_id": cve_id,
@@ -65,9 +94,73 @@ def filter_kev(conn, vendor=None, product=None, added_since=None, limit=50):
                 "product": product_name,
                 "vulnerability_name": name,
                 "date_added": date_added.isoformat(),
+                "due_date": due_date.isoformat() if due_date else None,
                 "ransomware_use": ransomware_use,
+                "cwes": cwes,
             }
-            for cve_id, vendor_project, product_name, name, date_added, ransomware_use, _ in rows
+            for cve_id, vendor_project, product_name, name, date_added, due_date, ransomware_use, cwes, _ in rows
+        ],
+    }
+
+
+# Lexicographic, so the order is exact and easy to check:
+# ransomware use first, then EPSS high to low, then earliest due date.
+# "Overdue" is not a sort key: nearly every KEV entry is past its CISA due date.
+PRIORITY_RULE = "ransomware use first, then EPSS (high to low), then earliest due date"
+
+
+def prioritize(conn, vendor=None, product=None, added_since=None, ransomware_only=False, limit=10):
+    """KEV entries ranked by what to patch first, with the facts behind each rank.
+
+    Filters work like filter_kev. limit is clamped to 1..50.
+    CVEs with no EPSS score rank after every scored one in their group.
+    """
+    limit = max(1, min(int(limit), 50))
+    added_since = added_since or None  # "" from the model means no filter
+
+    rows = conn.execute(
+        """
+        SELECT k.cve_id, k.vendor_project, k.product, k.vulnerability_name,
+               coalesce(k.ransomware_use = 'Known', false) AS ransomware,  -- never NULL: DESC sorts NULLs first
+               e.epss, e.percentile, k.due_date,
+               k.due_date < current_date AS overdue,
+               count(*) OVER () AS total
+        FROM kev k
+        LEFT JOIN epss e USING (cve_id)
+        WHERE (%(vendor)s::text IS NULL OR k.vendor_project ILIKE '%%' || %(vendor)s || '%%')
+          AND (%(product)s::text IS NULL OR k.product ILIKE '%%' || %(product)s || '%%')
+          AND (%(since)s::date IS NULL OR k.date_added >= %(since)s::date)
+          AND (NOT %(ransomware_only)s OR k.ransomware_use = 'Known')
+        ORDER BY ransomware DESC, e.epss DESC NULLS LAST, k.due_date ASC NULLS LAST, k.cve_id
+        LIMIT %(limit)s
+        """,
+        {
+            "vendor": vendor,
+            "product": product,
+            "since": added_since,
+            "ransomware_only": bool(ransomware_only),
+            "limit": limit,
+        },
+    ).fetchall()
+
+    return {
+        "count": rows[0][-1] if rows else 0,
+        "ranked_by": PRIORITY_RULE,
+        "results": [
+            {
+                "rank": i,
+                "cve_id": cve_id,
+                "vendor_project": vendor_project,
+                "product": product_name,
+                "vulnerability_name": name,
+                "ransomware": ransomware,
+                "epss": epss,
+                "percentile": percentile,
+                "due_date": due_date.isoformat() if due_date else None,
+                "overdue": overdue,
+            }
+            for i, (cve_id, vendor_project, product_name, name, ransomware, epss, percentile, due_date, overdue, _)
+            in enumerate(rows, start=1)
         ],
     }
 
