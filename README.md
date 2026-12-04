@@ -47,7 +47,7 @@ Two layers, each checked against something independent:
 | Layer | Command | What it checks | Report |
 | --- | --- | --- | --- |
 | **Tools** (deterministic) | `make test` | `filter_kev` and `prioritize` give exactly the count and CVE order that plain Python computes over every row (`tests/oracle.py`) | `data/reports/tool-tests.html` |
-| **Agent** (non-deterministic) | `make verify` | Each question in `evals/cases.jsonl`, run several times: right tool, correct answer, top pick and order, grounding, response time | `evals/results/<time>-<model>.html` |
+| **Agent** (non-deterministic) | `make verify` | Each question in `evals/cases.jsonl`, run several times: right tool, correct answer, top pick and order, hallucination traps, grounding, response time | `evals/results/<time>-<model>.html` |
 
 Because the tools are proven against the oracle, the evals can use the tools as the expected answer: they grade the agent, not the SQL.
 
@@ -74,7 +74,7 @@ To deploy to Google Cloud (GKE Autopilot, chat through an external OpenAI-compat
 - [ ] CI/CD on GitHub Actions with keyless auth to GCP
 - [ ] Air-gapped profile: install bundle, images by digest, default-deny NetworkPolicy
 - [ ] Same chart on GKE Autopilot
-- [ ] Evaluation suite, including indirect prompt-injection tests (in progress: tool, ranking and grounding graders done; prompt injection not started)
+- [ ] Evaluation suite, including indirect prompt-injection tests (in progress: tool choice, ranking, grounding and hallucination traps done; prompt injection not started)
 
 ## Limitations
  

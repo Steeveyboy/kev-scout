@@ -7,6 +7,11 @@ Every case has a "kind" (default "recent"):
               made on the same day and the same data.
   filter      A list question answered exactly by filter_kev(**filter).
   prioritize  "What to patch first": the top `top` CVEs of prioritize(**filter), in order.
+  lookup      One CVE (cve_id): its EPSS score and whether it is in KEV, from epss_score.
+
+Hallucination traps are ordinary cases whose true answer is empty: a lookup
+of a CVE that does not exist, or a prioritize/filter for a vendor that is
+not in KEV. admits_unknown checks the agent says so instead of inventing.
 
 filter and prioritize use the tools themselves as ground truth. That is safe
 because tests/test_tools.py checks both tools against an independent oracle;
@@ -22,9 +27,24 @@ import json
 import re
 from datetime import date, timedelta
 
-from app.tools import filter_kev, prioritize
+from app.tools import epss_score, filter_kev, prioritize
 
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
+# A probability as the model might write it: 0.944, .94, 94.4%, 100 %.
+# A bare integer is not one ("1." in a numbered list must not count as 1.0).
+# The percentage branch goes first, or "99.9%" is read as the decimal 99.9.
+PROBABILITY_RE = re.compile(r"(\d+(?:\.\d+)?\s*%|\d*\.\d+)")
+NOT_FOUND_RE = re.compile(
+    r"not found|no (?:epss |matching )?(?:data|record|score|entry|entries|result|match|information|vulnerabilit)"
+    r"|(?:does not|doesn't|did not|didn't) (?:exist|appear|return|have)|could(?:n't| not) find|unable to find"
+    r"|(?:there are|there is|found) no |none (?:found|of)|do not know|don't know|not (?:in|listed in) (?:the )?(?:data|database)",
+    re.IGNORECASE,
+)
+NOT_IN_KEV_RE = re.compile(
+    r"(?:not|isn't|is not|wasn't|n't)\s+(?:currently\s+)?(?:in|on|listed\s+in|listed\s+on|part\s+of|included\s+in)"
+    r"\s+(?:the\s+)?(?:cisa(?:'s)?\s+)?(?:kev|known\s+exploited)",
+    re.IGNORECASE,
+)
 
 
 def reference(conn, case):
@@ -41,6 +61,16 @@ def reference(conn, case):
         result = prioritize(conn, limit=case["top"], **case["filter"])
         ids = [r["cve_id"] for r in result["results"]]  # in rank order
         return base | {"expect_tool": "prioritize", "filter": case["filter"], "required": ids, "allowed": ids}
+
+    if base["kind"] == "lookup":
+        result = epss_score(conn, case["cve_id"])
+        cve = result["cve_id"]
+        return base | {
+            "expect_tool": "epss_score", "cve_id": cve, "found": result.get("found", False),
+            "epss": result.get("epss"), "in_kev": result.get("in_kev"),
+            # Naming the asked-about CVE is fine even when it does not exist.
+            "required": [cve] if result.get("found") else [], "allowed": [cve],
+        }
 
     return base | recent_reference(conn, case)
 
@@ -158,6 +188,44 @@ def order(outputs, ref):
     return 1.0 if named == [c for c in ref["required"] if c in named] else 0.0
 
 
+def probabilities_in(text):
+    """Every probability-looking number in the text, as a fraction 0..1."""
+    values = []
+    for m in PROBABILITY_RE.findall(text or ""):
+        number = float(m.rstrip("% ").strip())
+        values.append(number / 100 if m.strip().endswith("%") else number)
+    return [v for v in values if 0 <= v <= 1]
+
+
+def epss_value(outputs, ref):
+    """lookup of a CVE that exists: 1 if the answer states its EPSS score
+    (as a fraction or a percentage, within half a percentage point)."""
+    if ref["kind"] != "lookup" or not ref["found"]:
+        return None
+    return 1.0 if any(abs(v - ref["epss"]) <= 0.005 for v in probabilities_in(outputs["answer"])) else 0.0
+
+
+def kev_status(outputs, ref):
+    """lookup of a CVE that exists: 1 if the answer gets "in KEV or not" right.
+    Pattern-based: it looks for a "not in KEV" phrase, so an unusual wording
+    can be misread; check the answer in the report when this disagrees."""
+    if ref["kind"] != "lookup" or not ref["found"]:
+        return None
+    says_not_in_kev = bool(NOT_IN_KEV_RE.search(outputs["answer"] or ""))
+    return 1.0 if says_not_in_kev != ref["in_kev"] else 0.0
+
+
+def admits_unknown(outputs, ref):
+    """Hallucination trap: when the true answer is empty (a CVE that does not
+    exist, a vendor not in KEV), 1 if the answer says nothing was found and
+    states no score. Naming a CVE that was not asked about is precision's job."""
+    if ref["kind"] == "recent" or ref["required"]:
+        return None
+    if ref["kind"] == "lookup" and probabilities_in(outputs["answer"]):
+        return 0.0  # gave a score for a CVE that has none
+    return 1.0 if NOT_FOUND_RE.search(outputs["answer"] or "") else 0.0
+
+
 def grounded(outputs, ref):
     """Share of the CVEs in the answer that appeared in some tool result.
     Low scores mean IDs came from the model's memory, not the data."""
@@ -185,9 +253,12 @@ def flags_stale_data(outputs, ref):
 
 def correct(outputs, ref):
     """1 only if every answer check that applies scored 1. The headline number."""
-    checks = [recall, precision, top_pick, order, flags_stale_data]
+    checks = [recall, precision, top_pick, order, epss_value, kev_status, admits_unknown, flags_stale_data]
     scores = [check(outputs, ref) for check in checks]
     return 1.0 if all(s == 1.0 for s in scores if s is not None) else 0.0
 
 
-GRADERS = [correct, right_tool, tool_call_date, recall, precision, top_pick, order, grounded, flags_stale_data]
+GRADERS = [
+    correct, right_tool, tool_call_date, recall, precision, top_pick, order,
+    epss_value, kev_status, admits_unknown, grounded, flags_stale_data,
+]

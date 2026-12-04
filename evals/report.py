@@ -49,7 +49,8 @@ details pre { white-space:pre-wrap; font:13px/1.5 system-ui,sans-serif; margin:8
 
 SCORE_LABELS = {
     "correct": "correct", "right_tool": "right tool", "tool_call_date": "date arg", "recall": "recall",
-    "precision": "precision", "top_pick": "top pick", "order": "order", "grounded": "grounded",
+    "precision": "precision", "top_pick": "top pick", "order": "order", "epss_value": "EPSS value",
+    "kev_status": "in KEV?", "admits_unknown": "admits unknown", "grounded": "grounded",
     "flags_stale_data": "flags stale",
 }
 
@@ -76,6 +77,18 @@ def cve_chips(answer_cves, ref):
     chips += [f'<span class="chip c-hit" title="allowed, not required">{c}</span>'
               for c in sorted((answer_cves & allowed) - set(required))]
     return f'<div class="chips">{"".join(chips)}</div>' if chips else '<p class="muted">no CVEs expected or named</p>'
+
+
+def expectation(ref):
+    """One line on what a right answer looks like."""
+    if ref.get("kind") == "lookup":
+        if not ref.get("found"):
+            return "<b>trap</b>: this CVE does not exist; the answer should say so and give no score"
+        return f"EPSS {ref['epss']:.3f}, {'in' if ref['in_kev'] else 'not in'} KEV"
+    if ref.get("kind") in ("filter", "prioritize") and not ref.get("required"):
+        return "<b>trap</b>: nothing matches; the answer should say so and name no CVEs"
+    n = len(ref.get("required", []))
+    return f"{n} CVEs expected{' in this order' if ref.get('kind') == 'prioritize' else ''}"
 
 
 def mean_of(runs, name):
@@ -137,8 +150,7 @@ def render(model, runs):
             f'<section class="case" id="{esc(case_id)}"><h2>{esc(case_id)}</h2>'
             f'{f"<p class=q>{esc(question)}</p>" if question else ""}'
             f'<p class="muted">expects <span class="mono">{esc(ref.get("expect_tool", "—"))}</span>'
-            f' · {len(ref.get("required", []))} CVEs expected'
-            f'{" in this order" if ref.get("kind") == "prioritize" else ""}</p>'
+            f' · {expectation(ref)}</p>'
             f'<div class="runs">{"".join(cards)}</div></section>'
         )
 

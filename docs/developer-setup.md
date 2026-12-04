@@ -97,7 +97,7 @@ uv run python -m evals.report evals/results/<file>.json                         
 | --- | --- | --- |
 | Checks | The tools (`filter_kev`, `prioritize`), which are deterministic | The agent, which is not: the same question can get a different answer each run |
 | Against | `tests/oracle.py`: the same question answered in plain Python over every KEV row | The tools' own results, which `make test` has already checked |
-| Scores | Pass/fail: exact count and every CVE ID, in order | Per run: `correct`, `right_tool`, `recall`, `precision`, `top_pick` and `order` (ranking questions), `grounded`, time |
+| Scores | Pass/fail: exact count and every CVE ID, in order | Per run: `correct`, `right_tool`, `recall`, `precision`, `top_pick` and `order` (ranking), `epss_value` and `kev_status` (lookups), `admits_unknown` (traps), `grounded`, time |
 | Report | `data/reports/tool-tests.html`: tool rows beside expected rows, mismatches in red | `evals/results/<time>-<model>.html`: one dot per run, a card per run with its tool calls and CVE chips (found, missing, unexpected) |
 | Needs | Postgres with data loaded | Postgres plus the chat model |
 
@@ -108,6 +108,9 @@ Eval questions live in `evals/cases.jsonl`, one JSON object per line. The `kind`
 | `recent` (default) | `window_days`, optional `vendor` | SQL for "added in the last N days", with a one-day margin |
 | `filter` | `filter`: `filter_kev` arguments | Every CVE `filter_kev(**filter)` returns |
 | `prioritize` | `filter`, `top` | The first `top` CVEs of `prioritize(**filter)`, in order |
+| `lookup` | `cve_id` | The CVE's EPSS score and KEV status from `epss_score` |
+
+A **hallucination trap** is any case whose true answer is empty: a `lookup` of a CVE ID that does not exist, or a `filter`/`prioritize` for a vendor not in KEV. `admits_unknown` then requires a "not found" answer with no score, and `precision` and `grounded` catch any invented CVE ID. Check that a trap ID really is absent before adding it.
 
 For a `filter` case, pick filters that match a short list (about 15 or fewer), or recall scores the model for not reading out a long one.
 

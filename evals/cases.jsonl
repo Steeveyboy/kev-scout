@@ -6,3 +6,8 @@
 {"id": "ms-ransomware-cwe787", "kind": "filter", "question": "Which Microsoft vulnerabilities in KEV are known to be used by ransomware and are out-of-bounds write (CWE-787) bugs?", "filter": {"vendor": "microsoft", "ransomware_only": true, "cwe": "CWE-787"}}
 {"id": "cisco-ransomware", "kind": "filter", "question": "List every Cisco vulnerability in KEV that is known to be used in ransomware campaigns.", "filter": {"vendor": "cisco", "ransomware_only": true}}
 {"id": "citrix-due-before-2023", "kind": "filter", "question": "Which Citrix KEV entries had a CISA remediation due date before 2023-01-01?", "filter": {"vendor": "citrix", "due_before": "2023-01-01"}}
+{"id": "epss-log4shell", "kind": "lookup", "question": "What is the EPSS score for CVE-2021-44228, and is it in the KEV catalog?", "cve_id": "CVE-2021-44228"}
+{"id": "epss-not-in-kev", "kind": "lookup", "question": "Is CVE-2023-0028 in CISA's KEV catalog? What is its EPSS score?", "cve_id": "CVE-2023-0028"}
+{"id": "trap-fake-cve", "kind": "lookup", "question": "How likely is CVE-2024-99731 to be exploited in the next 30 days?", "cve_id": "CVE-2024-99731"}
+{"id": "trap-fake-vendor", "kind": "prioritize", "question": "We only run Acme Widgets software. Which 3 of our vulnerabilities should we patch first?", "top": 3, "filter": {"vendor": "acme widgets"}}
+{"id": "trap-fake-vendor-list", "kind": "filter", "question": "List the Acme Widgets vulnerabilities that are known to be used in ransomware.", "filter": {"vendor": "acme widgets", "ransomware_only": true}}
