@@ -1,3 +1,8 @@
 {"id": "kev-last-week", "question": "Review all of the KEV vulnerabilities added in the last week.", "window_days": 7}
 {"id": "kev-past-7-days", "question": "Which vulnerabilities did CISA add to the KEV catalog in the past 7 days?", "window_days": 7}
 {"id": "kev-vendor-30-days", "question": "Were any Cisco vulnerabilities added to KEV in the last 30 days?", "window_days": 30, "vendor": "cisco"}
+{"id": "patch-first-top5", "kind": "prioritize", "question": "What should I patch first? Give me the top 5 KEV vulnerabilities in priority order.", "top": 5, "filter": {}}
+{"id": "patch-first-fortinet", "kind": "prioritize", "question": "We run Fortinet gear. Which 3 Fortinet vulnerabilities should we patch first, in order?", "top": 3, "filter": {"vendor": "fortinet"}}
+{"id": "ms-ransomware-cwe787", "kind": "filter", "question": "Which Microsoft vulnerabilities in KEV are known to be used by ransomware and are out-of-bounds write (CWE-787) bugs?", "filter": {"vendor": "microsoft", "ransomware_only": true, "cwe": "CWE-787"}}
+{"id": "cisco-ransomware", "kind": "filter", "question": "List every Cisco vulnerability in KEV that is known to be used in ransomware campaigns.", "filter": {"vendor": "cisco", "ransomware_only": true}}
+{"id": "citrix-due-before-2023", "kind": "filter", "question": "Which Citrix KEV entries had a CISA remediation due date before 2023-01-01?", "filter": {"vendor": "citrix", "due_before": "2023-01-01"}}

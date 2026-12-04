@@ -3,6 +3,11 @@
     uv run --env-file .env python -m evals.run                  # plain loop, prints a table
     uv run --env-file .env python -m evals.run --langsmith      # same, as a LangSmith experiment
     uv run --env-file .env python -m evals.run --case kev-last-week --repeats 1
+    make verify                                                  # plain loop, then open the HTML report
+
+Each run is scored on tool choice (right_tool), the answer (correct, recall,
+precision, top_pick, order), grounding, and time. Results go to
+evals/results/<time>-<model>.json and an .html report beside it.
 
 The model is whatever CHAT_MODEL / LLM_API_ENDPOINT in .env point at, so to
 compare models, change .env and run again. --langsmith needs LANGSMITH_API_KEY
@@ -16,16 +21,18 @@ import os
 import time
 from datetime import datetime
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 
 import psycopg
 
 from app.agent import CHAT_MODEL, ask
+from evals import report
 from evals.graders import GRADERS, reference
 
 EVALS = Path(__file__).parent
 CASES_FILE = EVALS / "cases.jsonl"
 RESULTS = EVALS / "results"
+LATEST = RESULTS / "latest.txt"  # path of the newest HTML report
 
 
 def load_cases(only=None):
@@ -55,29 +62,35 @@ def run_plain(conn, cases, refs, args):
         for i in range(args.repeats):
             outputs = run_once(conn, case["question"])
             scores = {g.__name__: g(outputs, ref) for g in GRADERS}
-            runs.append({"case": case["id"], "repeat": i, "ref": ref, "outputs": outputs, "scores": scores})
+            runs.append({"case": case["id"], "question": case["question"], "repeat": i,
+                         "ref": ref, "outputs": outputs, "scores": scores})
+            tools = ",".join(c["tool"] for c in outputs["tool_calls"]) or "none"
             note = f"  error: {outputs['error']}" if "error" in outputs else ""
-            print(f"{case['id']} #{i + 1}: correct={scores['correct']:.0f} ({outputs['seconds']}s){note}")
+            print(f"{case['id']} #{i + 1}: correct={scores['correct']:.0f} tools={tools} ({outputs['seconds']}s){note}")
 
     print_table(runs)
 
     RESULTS.mkdir(exist_ok=True)
     path = RESULTS / f"{datetime.now():%Y%m%d-%H%M%S}-{CHAT_MODEL.replace('/', '_')}.json"
     path.write_text(json.dumps({"model": CHAT_MODEL, "runs": runs}, indent=2, default=str))
+    html_path = report.write(path.with_suffix(".html"), CHAT_MODEL, runs)
     print(f"\nfull answers and tool calls: {path}")
+    print(f"report: {html_path}")
+    LATEST.write_text(str(html_path.resolve()))  # for `make verify` to open
 
 
 def print_table(runs):
     names = [g.__name__ for g in GRADERS]
     print(f"\nmodel: {CHAT_MODEL}\n")
-    print(f"{'case':<22}" + "".join(f"{n:>18}" for n in names))
+    print(f"{'case':<24}" + "".join(f"{n[:12]:>13}" for n in names) + f"{'median s':>10}")
     for case_id in dict.fromkeys(r["case"] for r in runs):
         case_runs = [r for r in runs if r["case"] == case_id]
         cells = []
         for n in names:
             values = [r["scores"][n] for r in case_runs if r["scores"][n] is not None]
-            cells.append(f"{mean(values):>18.2f}" if values else f"{'n/a':>18}")
-        print(f"{case_id:<22}" + "".join(cells))
+            cells.append(f"{mean(values):>13.2f}" if values else f"{'n/a':>13}")
+        secs = median(r["outputs"]["seconds"] for r in case_runs)
+        print(f"{case_id:<24}" + "".join(cells) + f"{secs:>10.1f}")
 
 
 def run_langsmith(cases, refs, args):

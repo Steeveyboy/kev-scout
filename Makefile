@@ -1,6 +1,8 @@
 # Run kev-scout locally (way A in docs/developer-setup.md).
 #   make setup     once: Python deps + data snapshots
 #   make run       Postgres up, then the web app at http://localhost:8080
+#   make test      tool tests, with an HTML report of the oracle checks
+#   make verify    run the agent on the eval questions, open the HTML report
 #
 # Needs a .env (cp .env.example .env). Chat and embeddings go to the
 # endpoints in .env: a host Ollama by default, or any OpenAI-compatible API.
@@ -11,7 +13,7 @@
 PG_PASSWORD ?= CHANGEME
 UV := uv run --env-file .env
 
-.PHONY: help setup db data ingest run test cloud-db
+.PHONY: help setup db data ingest run test tests verify cloud-db
 
 help:   ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
@@ -34,8 +36,15 @@ ingest: .env db   ## load the snapshots into Postgres and embed new text
 run: .env db   ## start the web app with auto-reload (http://localhost:8080)
 	$(UV) uvicorn app.main:app --reload
 
-test: .env db   ## run the tests (need Postgres + the model APIs)
-	$(UV) pytest -q
+test: .env db   ## run the tests; tool checks drawn in data/reports/tool-tests.html
+	@$(UV) pytest; status=$$?; echo "tool report: data/reports/tool-tests.html"; exit $$status
+
+tests: test   # alias; .PHONY so the tests/ directory doesn't make it look up to date
+
+REPEATS ?= 3
+verify: .env db   ## run the agent on evals/cases.jsonl (REPEATS=3), open the HTML report
+	$(UV) python -m evals.run --repeats $(REPEATS)
+	@command -v explorer.exe >/dev/null && explorer.exe "$$(wslpath -w "$$(cat evals/results/latest.txt)")" || true
 
 .env:
 	@echo "No .env: run 'cp .env.example .env' and set the passwords"; exit 1
