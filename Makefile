@@ -13,7 +13,7 @@
 PG_PASSWORD ?= CHANGEME
 UV := uv run --env-file .env
 
-.PHONY: help setup db data ingest run test tests verify cloud-db
+.PHONY: help setup db data ingest backfill run test tests verify cloud-db
 
 help:   ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
@@ -32,6 +32,12 @@ data:   ## download KEV, EPSS, ATT&CK snapshots into data/raw/
 ingest: .env db   ## load the snapshots into Postgres and embed new text
 	$(UV) scripts/ingest.py
 	$(UV) scripts/embed.py
+
+EPSS_HISTORY_DAYS ?= 90
+DELETE_LOADED ?= 0   # 1: delete each history file once its day is in the database
+backfill: .env db   ## download + load EPSS history (EPSS_HISTORY_DAYS=90, DELETE_LOADED=0)
+	EPSS_HISTORY_DAYS=$(EPSS_HISTORY_DAYS) ./scripts/fetch-data.sh
+	$(UV) scripts/ingest.py --epss-backfill $(if $(filter 1,$(DELETE_LOADED)),--delete-loaded)
 
 run: .env db   ## start the web app with auto-reload (http://localhost:8080)
 	$(UV) uvicorn app.main:app --reload

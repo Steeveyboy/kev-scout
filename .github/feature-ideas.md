@@ -16,7 +16,7 @@ Items marked **Done** are kept so the numbering stays stable.
 
 ## Data
 
-6. **EPSS history.** Ingest replaces the EPSS table on every run. If it appended one row per `score_date` instead, the agent could answer "which CVEs jumped in exploit probability this week?" The ingest CronJob in the Helm chart already exists to feed this.
+6. **Partly done: EPSS history.** Every ingest appends the day to `epss_history`, and `make backfill` loads the last 90 days (opt-in). Still to build: a tool (e.g. `epss_trend`, or "biggest risers since date X" within one `model_version`) and an eval case whose answer is computed from `epss_history`.
 7. **"What changed" digest.** After each ingest, list new KEV entries, EPSS jumps, and due dates coming up. Show it on the dashboard or as an endpoint.
 
 ## Evals

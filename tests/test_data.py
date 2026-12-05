@@ -1,0 +1,48 @@
+"""Checks on what ingest.py loaded (run ingest.py first).
+
+    uv run --env-file .env pytest tests/test_data.py
+"""
+
+import os
+
+import psycopg
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("DATABASE_URL"), reason="DATABASE_URL is not set"
+)
+
+
+@pytest.fixture(scope="module")
+def conn():
+    with psycopg.connect(os.environ["DATABASE_URL"]) as c:
+        yield c
+
+
+def test_history_has_the_current_epss_day(conn):
+    """ingest.py appends the day in epss to epss_history: same date, same rows."""
+    score_date, current = conn.execute("SELECT max(score_date), count(*) FROM epss").fetchone()
+    in_history = conn.execute("SELECT count(*) FROM epss_history WHERE score_date = %s", (score_date,)).fetchone()[0]
+    assert in_history == current
+
+
+def test_history_days_match_their_rows(conn):
+    """Every day in epss_history_days has exactly the rows it says, and no rows lack a day.
+    A mismatch means a backfill or append half-finished."""
+    bad = conn.execute(
+        """
+        SELECT coalesce(d.score_date, h.score_date), d.row_count, h.n
+        FROM epss_history_days d
+        FULL JOIN (SELECT score_date, count(*) AS n FROM epss_history GROUP BY score_date) h USING (score_date)
+        WHERE d.row_count IS DISTINCT FROM h.n
+        """
+    ).fetchall()
+    assert bad == []
+
+
+def test_history_one_score_per_cve_per_day(conn):
+    """The primary key guarantees this; the check documents the intent."""
+    pk = conn.execute(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'epss_history'::regclass AND contype = 'p'"
+    ).fetchone()[0]
+    assert pk == "PRIMARY KEY (score_date, cve_id)"

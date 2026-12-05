@@ -80,6 +80,36 @@ uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost
 
 The `Makefile` wraps these: `make help` lists the targets.
 
+### EPSS history (optional)
+
+Every `ingest.py` run appends that day's EPSS scores to `epss_history`. To also load past days:
+
+```bash
+make backfill                          # last 90 days: download, then load
+EPSS_HISTORY_DAYS=30 make backfill     # fewer days
+```
+
+Downloads go to `data/raw/epss/history/` (~2.8 MB a day) and are skipped if already there. The load skips days already in the database and commits one day at a time, so it is safe to stop and re-run. It needs no internet: only `fetch-data.sh` does.
+
+To free the disk as it goes, delete each file once its day is in the database:
+
+```bash
+make backfill DELETE_LOADED=1
+uv run --env-file .env scripts/ingest.py --epss-backfill --delete-loaded   # files already downloaded
+```
+
+Files are deleted only after their day commits; a day that fails to load keeps its file. The next `make backfill` downloads deleted days again (fetch cannot see the database), and the load skips and deletes them, so leave `DELETE_LOADED` off if you re-run often.
+
+Size: each day is ~420k rows, roughly 40 MB in Postgres with its index, so 90 days is roughly 4 GB, and the daily append adds ~15 GB a year. These are estimates; measure with:
+
+```sql
+SELECT pg_size_pretty(pg_total_relation_size('epss_history'));
+SELECT model_version, count(*) AS days, min(score_date), max(score_date)
+FROM epss_history_days GROUP BY 1 ORDER BY 2;
+```
+
+With Docker Compose, fetch on the host, then `docker compose run --rm ingest python scripts/ingest.py --epss-backfill`. Compose mounts `data/raw` read-only, so `--delete-loaded` keeps the files there; delete them on the host. On Kubernetes the daily CronJob appends history on its own, but the backfill is not wired into the chart yet, and the Postgres volume (`postgres-statefulset.yaml`, `storage: 1Gi`) needs to grow first.
+
 ### Tests and evals
 
 Two kinds of check, both against the local database:
