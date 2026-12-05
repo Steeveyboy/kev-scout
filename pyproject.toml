@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [dependency-groups]
+analysis = [
+    "duckdb>=2.0.1",
+    "ipykernel>=7.4.0",
+    "matplotlib>=3.11.2",
+    "nbconvert>=7.17.2",
+    "nbformat>=5.11.1",
+    "pandas>=3.1.2",
+]
 dev = [
     "httpx2>=2.16.0",
     "langsmith>=0.16.2",
