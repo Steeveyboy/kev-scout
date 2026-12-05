@@ -17,8 +17,15 @@ epss_history, and commits each day, so it can be stopped and re-run):
 
 Backfill never uses the network: fetch-data.sh downloads, ingest.py only reads
 local files, so the air-gapped profile can backfill from files carried in.
+
+Thin old history to one day a week (off by default): keep every day for the
+last 90 days and only Mondays before that.
+
+    uv run --env-file .env scripts/ingest.py --epss-thin --dry-run              # what would go
+    uv run --env-file .env scripts/ingest.py --epss-thin [--keep-daily 90]
 """
 
+import argparse
 import csv
 import gzip
 import json
@@ -69,6 +76,9 @@ CREATE TABLE IF NOT EXISTS epss_history_days (
     row_count     integer NOT NULL,
     loaded_at     timestamptz NOT NULL DEFAULT now()
 );
+-- Set when --epss-thin removed the day's rows (row_count is then 0). The day
+-- stays listed so the backfill treats it as done and never loads it again.
+ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS thinned_at timestamptz;
 
 -- Every CVE's score for every loaded day (~420k rows a day). Keyed by date
 -- first: questions compare whole days, and a day is replaced or skipped as a unit.
@@ -148,7 +158,8 @@ def append_epss_history(cur):
         """
         INSERT INTO epss_history_days (score_date, model_version, row_count) VALUES (%s, %s, %s)
         ON CONFLICT (score_date) DO UPDATE
-        SET model_version = EXCLUDED.model_version, row_count = EXCLUDED.row_count, loaded_at = now()
+        SET model_version = EXCLUDED.model_version, row_count = EXCLUDED.row_count, loaded_at = now(),
+            thinned_at = NULL
         """,
         (score_date, model_version, count),
     )
@@ -254,22 +265,87 @@ def load_attack(cur):
     return len(rows)
 
 
+def thin_epss_history(conn, keep_daily=90, dry_run=False):
+    """Option 2 in .github/feature-ideas.md: keep every day for the last
+    `keep_daily` days, and only Mondays before that.
+
+    Mondays, to match fetch-data.sh EPSS_HISTORY_WEEKS. The cut-off uses the
+    database's current_date (UTC). Each day is deleted in its own transaction,
+    so it can be stopped and re-run. A thinned day stays in epss_history_days
+    with thinned_at set and row_count 0, so the backfill does not reload it.
+    """
+    days = conn.execute(
+        """
+        SELECT score_date, row_count FROM epss_history_days
+        WHERE score_date < current_date - %s::int
+          AND extract(isodow FROM score_date) <> 1   -- 1 = Monday
+          AND thinned_at IS NULL
+        ORDER BY score_date
+        """,
+        (keep_daily,),
+    ).fetchall()
+    cutoff = conn.execute("SELECT current_date - %s::int", (keep_daily,)).fetchone()[0]
+    rows = sum(n for _, n in days)
+    print(f"epss_history: thinning days before {cutoff} to Mondays: {len(days)} days, {rows} rows to remove")
+    if dry_run or not days:
+        if dry_run:
+            print("dry run: nothing deleted")
+        return
+
+    for i, (score_date, _) in enumerate(days, start=1):
+        with conn.transaction():
+            # The primary key starts with score_date, so this reads one contiguous index range.
+            conn.execute("DELETE FROM epss_history WHERE score_date = %s", (score_date,))
+            conn.execute(
+                "UPDATE epss_history_days SET row_count = 0, thinned_at = now() WHERE score_date = %s",
+                (score_date,),
+            )
+        if i % 25 == 0 or i == len(days):
+            print(f"  {i}/{len(days)} days thinned (last: {score_date})")
+
+    # Plain VACUUM marks the deleted rows' space as reusable by future appends, without
+    # locking the table. The files only shrink on disk with VACUUM FULL (see below).
+    conn.execute("VACUUM (ANALYZE) epss_history")
+    size = conn.execute("SELECT pg_size_pretty(pg_total_relation_size('epss_history'))").fetchone()[0]
+    print(f"epss_history: {len(days)} days thinned; on disk still {size}. "
+          "To give the space back: VACUUM FULL epss_history; (locks the table while it rewrites it)")
+
+
 def main():
+    parser = argparse.ArgumentParser(
+        description="Load the snapshots in data/raw/ into Postgres. With no options: the normal daily load."
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--epss-backfill", action="store_true",
+                      help="load data/raw/epss/history/ files for days not in epss_history yet")
+    mode.add_argument("--epss-thin", action="store_true",
+                      help="delete epss_history rows older than --keep-daily days, except Mondays")
+    parser.add_argument("--delete-loaded", action="store_true",
+                        help="with --epss-backfill: delete each file once its day is in the database")
+    parser.add_argument("--keep-daily", type=int, metavar="DAYS",
+                        help="with --epss-thin: days to keep in full (default 90)")
+    parser.add_argument("--dry-run", action="store_true", help="with --epss-thin: show what would go, delete nothing")
+    args = parser.parse_args()
+    if args.delete_loaded and not args.epss_backfill:
+        parser.error("--delete-loaded only applies with --epss-backfill")
+    if (args.dry_run or args.keep_daily is not None) and not args.epss_thin:
+        parser.error("--keep-daily and --dry-run only apply with --epss-thin")
+    if args.keep_daily is None:
+        args.keep_daily = 90
+    if args.keep_daily < 0:
+        parser.error("--keep-daily must be 0 or more")
+
     dsn = os.environ.get("DATABASE_URL")
     if not dsn:
         sys.exit("DATABASE_URL is not set (see .env.example)")
 
-    args = sys.argv[1:]
-    unknown = [a for a in args if a not in ("--epss-backfill", "--delete-loaded")]
-    if unknown:
-        sys.exit(f"unknown option {unknown[0]}; usage: ingest.py [--epss-backfill [--delete-loaded]]")
-    if "--delete-loaded" in args and "--epss-backfill" not in args:
-        sys.exit("--delete-loaded only applies with --epss-backfill")
-
-    if "--epss-backfill" in args:
+    if args.epss_backfill or args.epss_thin:
         with psycopg.connect(dsn, autocommit=True) as conn:  # each day commits in its own transaction
             conn.execute(SCHEMA)
-            backfill_epss_history(conn, delete_loaded="--delete-loaded" in args)
+            if args.epss_backfill:
+                backfill_epss_history(conn, delete_loaded=args.delete_loaded)
+            else:
+                thin_epss_history(conn, keep_daily=args.keep_daily, dry_run=args.dry_run)
         return
 
     missing = [str(p) for p in (KEV_FILE, EPSS_FILE, ATTACK_FILE) if not p.exists()]

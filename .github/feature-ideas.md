@@ -17,6 +17,9 @@ Items marked **Done** are kept so the numbering stays stable.
 ## Data
 
 6. **Partly done: EPSS history.** Every ingest appends the day to `epss_history`, and `make backfill` loads the last 90 days (opt-in). Still to build: a tool (e.g. `epss_trend`, or "biggest risers since date X" within one `model_version`) and an eval case whose answer is computed from `epss_history`.
+   - **Storage.** A full year of daily history (338 days, Jan 1 to Dec 4 2026) measured 118M rows and 14 GB: heap 62 B/row, index 70 B/row. The index was double its normal size because the backfill inserted older days after newer ones (mid-index page splits); `REINDEX TABLE epss_history` brought it to 41 B/row (4.6 GB). Reindex after any large backfill into the past. About 98% of scores are identical from one day to the next, so most of the 14 GB is repetition. Two ways to cut it:
+   - **Option 2, built: thin old days to weekly.** Keep every day for the recent window (default 90 days) and only Mondays before that. On the 2026 data: 213 days and 71M rows removed, 125 days kept, about 4.5 GB. Simple queries keep working; the detail between Mondays is lost for old data. `ingest.py --epss-thin` / `make thin` (opt-in, `--dry-run` to preview).
+   - **Option 3, not started: store only changes.** One full baseline day, then only the rows whose score changed (~8k a day, ~2% of rows). Estimated ~3M rows and ~300 MB for the same year, with no information lost. Costs: ingest compares each day with the latest stored score; queries become "latest score on or before date X" (`DISTINCT ON (cve_id) ... ORDER BY cve_id, score_date DESC`); a new EPSS model version changes every score, so that day stores a full copy again. Worth it if history needs to cover years.
 7. **"What changed" digest.** After each ingest, list new KEV entries, EPSS jumps, and due dates coming up. Show it on the dashboard or as an endpoint.
 
 ## Evals

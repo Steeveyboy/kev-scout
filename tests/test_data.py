@@ -27,14 +27,25 @@ def test_history_has_the_current_epss_day(conn):
 
 
 def test_history_days_match_their_rows(conn):
-    """Every day in epss_history_days has exactly the rows it says, and no rows lack a day.
-    A mismatch means a backfill or append half-finished."""
+    """Every day in epss_history_days has exactly the rows it says (0 once thinned),
+    and no rows lack a day. A mismatch means a backfill, append or thin half-finished."""
     bad = conn.execute(
         """
         SELECT coalesce(d.score_date, h.score_date), d.row_count, h.n
         FROM epss_history_days d
         FULL JOIN (SELECT score_date, count(*) AS n FROM epss_history GROUP BY score_date) h USING (score_date)
-        WHERE d.row_count IS DISTINCT FROM h.n
+        WHERE d.row_count IS DISTINCT FROM coalesce(h.n, 0)
+        """
+    ).fetchall()
+    assert bad == []
+
+
+def test_thinning_only_removes_non_mondays(conn):
+    """--epss-thin keeps Mondays; a thinned day has row_count 0 and a thinned_at time."""
+    bad = conn.execute(
+        """
+        SELECT score_date, row_count FROM epss_history_days
+        WHERE thinned_at IS NOT NULL AND (extract(isodow FROM score_date) = 1 OR row_count <> 0)
         """
     ).fetchall()
     assert bad == []

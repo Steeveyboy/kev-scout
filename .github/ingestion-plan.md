@@ -32,6 +32,7 @@ Optional EPSS backfill (off by default), for the days before today:
 EPSS_HISTORY_DAYS=90 ./scripts/fetch-data.sh        # daily files into data/raw/epss/history/
 uv run --env-file .env scripts/ingest.py --epss-backfill                   # add --delete-loaded to remove each file once loaded
 make backfill                                       # both steps; EPSS_HISTORY_DAYS=30, DELETE_LOADED=1
+make backfill EPSS_HISTORY_WEEKS=13                 # one day a week (Mondays) instead of every day
 ```
 
 ## Tables
@@ -41,7 +42,7 @@ make backfill                                       # both steps; EPSS_HISTORY_D
 | `kev` | `cve_id` | `vendor_project`, `product`, `vulnerability_name`, `short_description`, `required_action`, `date_added`, `due_date`, `ransomware_use`, `cwes[]`, `notes` |
 | `epss` | `cve_id` | `epss`, `percentile`, `score_date`, `model_version` |
 | `epss_history` | `(score_date, cve_id)` | `epss`, `percentile` |
-| `epss_history_days` | `score_date` | `model_version`, `row_count`, `loaded_at` |
+| `epss_history_days` | `score_date` | `model_version`, `row_count`, `loaded_at`, `thinned_at` |
 | `attack_techniques` | `technique_id` | `name`, `description`, `tactics[]`, `platforms[]`, `is_subtechnique`, `parent_id`, `url` |
 | `documents` | `(source, source_id)` | `content`, `content_hash`, `embedding vector(768)`, `updated_at` |
 
@@ -51,12 +52,14 @@ make backfill                                       # both steps; EPSS_HISTORY_D
 
 - **Idempotent by replacement.** Each run truncates and reloads `kev`, `epss` and `attack_techniques` in one transaction, so a failed run leaves the previous data in place and re-running never duplicates rows.
 - **EPSS history is appended, one day at a time.** The same transaction copies the day just loaded into `epss` to `epss_history`, replacing that day if it is already there. History therefore grows by one day per ingest run, including the daily CronJob.
-- **Backfill is opt-in and resumable.** `fetch-data.sh` downloads past days only when `EPSS_HISTORY_DAYS` is set; `ingest.py --epss-backfill` loads only days missing from `epss_history_days`, one transaction per day. Files from before 2022 (no `model_version` line) are skipped.
+- **Backfill is opt-in and resumable.** `fetch-data.sh` downloads past days only when `EPSS_HISTORY_DAYS` (every day) or `EPSS_HISTORY_WEEKS` (Mondays only) is set; `ingest.py --epss-backfill` loads only days missing from `epss_history_days`, one transaction per day. Files from before 2022 (no `model_version` line) are skipped.
+- **Weekly sampling uses a fixed weekday.** About 98% of scores are identical from one day to the next (measured on 2026-11 data), so one day a week keeps the meaningful moves at ~1/7 of the rows. It always picks Mondays, so runs on different days choose the same dates. The daily ingest still appends every day, so history can mix spacings: weekly further back, daily recently. A question like "change over the last week" should compare against the nearest loaded day on or before the target date, not assume a row exists for every day.
 - **Backfill stays offline.** `fetch-data.sh` downloads; `ingest.py --epss-backfill` reads only local files and never touches the network, so the air-gapped profile can backfill from files carried in.
 - **`--delete-loaded` deletes a file only once its day is committed.** That covers days just loaded and days an earlier run loaded. A file whose load fails is kept, along with every file after it, because the run stops there. If the folder is read-only (Docker Compose mounts `data/raw` read-only), files are kept and the run still succeeds. Because `fetch-data.sh` cannot see the database, it re-downloads deleted days on its next history run; ingest then skips and deletes them.
 - **History is keyed by date first.** Questions compare whole days ("what moved this week"), and a day is replaced or skipped as a unit. A per-CVE trend query scans the index by date; add an index on `(cve_id, score_date)` when a tool needs that.
 - **`model_version` is per day, not per row.** It is the same for all ~420k rows of a day, so it lives in `epss_history_days`. Only compare scores within one `model_version`: when a new EPSS model ships, thousands of scores move at once.
-- **History is not pruned.** About 420k rows a day; see the size note in `docs/developer-setup.md`.
+- **Old history can be thinned to weekly.** `ingest.py --epss-thin` (`make thin`) keeps every day for the last 90 days (`--keep-daily`) and only Mondays before that, one transaction per day, with `--dry-run` to preview. It is opt-in, not part of the daily run. A thinned day keeps its `epss_history_days` row with `row_count = 0` and `thinned_at` set, so the backfill counts it as done and never reloads it; the daily append clears `thinned_at` if it ever re-adds that day. Option 3 (store only changed scores) is noted in `.github/feature-ideas.md` #6.
+- **Reindex after a backfill into the past.** The 2026 backfill inserted older days after newer ones, which split index pages in half: 70 B a row instead of 41. `REINDEX TABLE epss_history` fixes it.
 - **Schema lives in the script.** `ingest.py` runs `CREATE TABLE IF NOT EXISTS`, so there is no separate migration step.
 - **EPSS uses `COPY`.** It is about 420k rows; KEV and ATT&CK are small enough for plain inserts.
 - **EPSS metadata is kept per row.** `score_date` and `model_version` come from the comment line at the top of the CSV.

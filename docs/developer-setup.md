@@ -87,6 +87,7 @@ Every `ingest.py` run appends that day's EPSS scores to `epss_history`. To also 
 ```bash
 make backfill                          # last 90 days: download, then load
 EPSS_HISTORY_DAYS=30 make backfill     # fewer days
+make backfill EPSS_HISTORY_WEEKS=13    # one day a week: the 13 most recent Mondays (~1/7 of the rows)
 ```
 
 Downloads go to `data/raw/epss/history/` (~2.8 MB a day) and are skipped if already there. The load skips days already in the database and commits one day at a time, so it is safe to stop and re-run. It needs no internet: only `fetch-data.sh` does.
@@ -100,12 +101,30 @@ uv run --env-file .env scripts/ingest.py --epss-backfill --delete-loaded   # fil
 
 Files are deleted only after their day commits; a day that fails to load keeps its file. The next `make backfill` downloads deleted days again (fetch cannot see the database), and the load skips and deletes them, so leave `DELETE_LOADED` off if you re-run often.
 
-Size: each day is ~420k rows, roughly 40 MB in Postgres with its index, so 90 days is roughly 4 GB, and the daily append adds ~15 GB a year. These are estimates; measure with:
+Size: each day is ~350–420k rows at about 100 bytes a row with its index (measured: 62 B table + 41 B index), so roughly 40 MB a day: 90 days is about 4 GB, and a year of daily history about 12 GB.
+
+After a backfill into the past, rebuild the index. Inserting older days after newer ones splits index pages in half, and the 2026 backfill left the index at 70 B a row instead of 41:
+
+```sql
+REINDEX TABLE epss_history;   -- blocks writes while it runs; needs free disk for the new index
+```
+
+To keep history small, thin old days to one a week. It keeps every day for the last 90 days and only Mondays before that (on a year of daily data: 213 of 338 days removed). A thinned day stays listed in `epss_history_days` (`thinned_at` set), so the backfill does not load it again:
+
+```bash
+make thin DRY_RUN=1                    # show what would go
+make thin                              # KEEP_DAILY=90 by default
+```
+
+Thinning frees space for new rows but does not shrink the files; run `VACUUM FULL epss_history;` afterwards to give the disk back (it locks the table while it rewrites it).
+
+Measure with:
 
 ```sql
 SELECT pg_size_pretty(pg_total_relation_size('epss_history'));
-SELECT model_version, count(*) AS days, min(score_date), max(score_date)
-FROM epss_history_days GROUP BY 1 ORDER BY 2;
+SELECT model_version, count(*) FILTER (WHERE thinned_at IS NULL) AS days_kept,
+       count(*) FILTER (WHERE thinned_at IS NOT NULL) AS days_thinned, min(score_date), max(score_date)
+FROM epss_history_days GROUP BY 1 ORDER BY 4;
 ```
 
 With Docker Compose, fetch on the host, then `docker compose run --rm ingest python scripts/ingest.py --epss-backfill`. Compose mounts `data/raw` read-only, so `--delete-loaded` keeps the files there; delete them on the host. On Kubernetes the daily CronJob appends history on its own, but the backfill is not wired into the chart yet, and the Postgres volume (`postgres-statefulset.yaml`, `storage: 1Gi`) needs to grow first.
