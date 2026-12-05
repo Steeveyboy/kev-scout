@@ -109,6 +109,14 @@ After a backfill into the past, rebuild the index. Inserting older days after ne
 REINDEX TABLE epss_history;   -- blocks writes while it runs; needs free disk for the new index
 ```
 
+Each ingest and backfill also writes one row of summary numbers per day to `epss_history_stats`, which the EPSS trends page (`/epss`) reads. The first `make ingest` after that table was added computes it for every day already loaded: about 1.5 minutes for a year.
+
+The page's biggest risers and fallers come from `epss_movers`, which a separate step fills. Run it daily, after the ingest (about 2 seconds):
+
+```bash
+make movers        # or: uv run --env-file .env scripts/ingest.py --epss-movers
+```
+
 To keep history small, thin old days to one a week. It keeps every day for the last 90 days and only Mondays before that (on a year of daily data: 213 of 338 days removed). A thinned day stays listed in `epss_history_days` (`thinned_at` set), so the backfill does not load it again:
 
 ```bash

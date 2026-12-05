@@ -90,6 +90,41 @@ CREATE TABLE IF NOT EXISTS epss_history (
     PRIMARY KEY (score_date, cve_id)
 );
 
+-- Summary numbers per day, for the EPSS trends page (/epss). Computed once per day
+-- at ingest, because computing them live means reading all of epss_history. Kept
+-- when --epss-thin deletes a day's rows, so the trend stays daily after thinning.
+CREATE TABLE IF NOT EXISTS epss_history_stats (
+    score_date    date PRIMARY KEY,
+    model_version text NOT NULL,
+    cves          integer NOT NULL,   -- CVEs scored that day
+    mean          real NOT NULL,
+    p50           real NOT NULL,      -- median score
+    p90           real NOT NULL,
+    p99           real NOT NULL,
+    ge_01         integer NOT NULL,   -- CVEs scoring at least 1%
+    ge_10         integer NOT NULL,   -- ... at least 10%
+    ge_50         integer NOT NULL,   -- ... at least 50%
+    ge_90         integer NOT NULL    -- ... at least 90%
+);
+
+-- The biggest EPSS risers and fallers per day, for the EPSS trends page. Computed by
+-- --epss-movers (make movers), meant to run daily after ingest: comparing two whole
+-- days takes about 2 s per window, too slow to do on every page load.
+CREATE TABLE IF NOT EXISTS epss_movers (
+    score_date  date NOT NULL,       -- the later day
+    window_days integer NOT NULL,    -- 1, 7 or 30
+    direction   text NOT NULL CHECK (direction IN ('riser', 'faller')),
+    rank        smallint NOT NULL,   -- 1 = biggest move
+    cve_id      text NOT NULL,
+    was         real NOT NULL,
+    now         real NOT NULL,
+    change      real NOT NULL,       -- now - was
+    from_date   date NOT NULL,       -- the loaded day closest to window_days before score_date
+    same_model  boolean NOT NULL,    -- false: the two days use different EPSS models
+    computed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (score_date, window_days, direction, rank)
+);
+
 CREATE TABLE IF NOT EXISTS attack_techniques (
     technique_id     text PRIMARY KEY,
     name             text NOT NULL,
@@ -144,6 +179,25 @@ def load_epss(cur):
     return count
 
 
+# One day's (or several days') summary row for epss_history_stats; takes a list of dates.
+DAY_STATS = """
+INSERT INTO epss_history_stats
+SELECT d.score_date, d.model_version, count(*), avg(h.epss),
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY h.epss),
+       percentile_cont(0.9) WITHIN GROUP (ORDER BY h.epss),
+       percentile_cont(0.99) WITHIN GROUP (ORDER BY h.epss),
+       count(*) FILTER (WHERE h.epss >= 0.01), count(*) FILTER (WHERE h.epss >= 0.1),
+       count(*) FILTER (WHERE h.epss >= 0.5), count(*) FILTER (WHERE h.epss >= 0.9)
+FROM epss_history_days d JOIN epss_history h USING (score_date)
+WHERE d.score_date = ANY(%s)
+GROUP BY d.score_date, d.model_version
+ON CONFLICT (score_date) DO UPDATE SET
+    model_version = EXCLUDED.model_version, cves = EXCLUDED.cves, mean = EXCLUDED.mean,
+    p50 = EXCLUDED.p50, p90 = EXCLUDED.p90, p99 = EXCLUDED.p99,
+    ge_01 = EXCLUDED.ge_01, ge_10 = EXCLUDED.ge_10, ge_50 = EXCLUDED.ge_50, ge_90 = EXCLUDED.ge_90
+"""
+
+
 def append_epss_history(cur):
     """Copy the day just loaded into epss from epss to epss_history.
     Re-running on the same day replaces that day instead of duplicating it."""
@@ -163,7 +217,28 @@ def append_epss_history(cur):
         """,
         (score_date, model_version, count),
     )
+    cur.execute(DAY_STATS, ([score_date],))
     return score_date, count
+
+
+def fill_missing_stats(conn):
+    """Compute epss_history_stats for loaded days that have rows but no stats yet.
+    Normally that is nothing; the first run after epss_history_stats was added
+    catches up every day already loaded, in one pass over epss_history (about
+    1.5 minutes for 338 days; one query per day took 5). A thinned day with no
+    stats has no rows left to compute them from, so it stays without."""
+    days = [d for (d,) in conn.execute(
+        """
+        SELECT d.score_date FROM epss_history_days d
+        LEFT JOIN epss_history_stats s USING (score_date)
+        WHERE s.score_date IS NULL AND d.row_count > 0
+        ORDER BY d.score_date
+        """
+    ).fetchall()]
+    if days:
+        print(f"  epss_history_stats: computing {len(days)} days, {days[0]} to {days[-1]}...")
+        conn.execute(DAY_STATS, (days,))
+    return len(days)
 
 
 def backfill_epss_history(conn, delete_loaded=False):
@@ -211,6 +286,7 @@ def backfill_epss_history(conn, delete_loaded=False):
                         "INSERT INTO epss_history_days (score_date, model_version, row_count) VALUES (%s, %s, %s)",
                         (score_date, meta["model_version"], count),
                     )
+                    cur.execute(DAY_STATS, ([score_date],))
                 loaded.add(score_date)
                 added += 1
                 in_db = True
@@ -263,6 +339,65 @@ def load_attack(cur):
         "INSERT INTO attack_techniques VALUES (%s, %s, %s, %s, %s, %s, %s, %s)", rows
     )
     return len(rows)
+
+
+MOVERS_WINDOWS = (1, 7, 30)  # days; the trends page offers these three
+MOVERS_TOP = 10
+
+# Compares two whole days (~420k rows each) once, then takes both ends of the list.
+# A plain SELECT, so it can also be run on its own to preview the result.
+MOVERS_SELECT = """
+WITH d AS MATERIALIZED (
+    SELECT a.cve_id, b.epss AS was, a.epss AS now, a.epss - b.epss AS change
+    FROM epss_history a
+    JOIN epss_history b ON b.score_date = %(then)s AND b.cve_id = a.cve_id
+    WHERE a.score_date = %(now)s
+)
+(SELECT %(now)s::date, %(days)s, 'riser', row_number() OVER (ORDER BY change DESC, cve_id),
+        cve_id, was, now, change, %(then)s::date, %(same_model)s
+ FROM (SELECT * FROM d ORDER BY change DESC, cve_id LIMIT %(top)s) r)
+UNION ALL
+(SELECT %(now)s::date, %(days)s, 'faller', row_number() OVER (ORDER BY change ASC, cve_id),
+        cve_id, was, now, change, %(then)s::date, %(same_model)s
+ FROM (SELECT * FROM d ORDER BY change ASC, cve_id LIMIT %(top)s) f)
+"""
+
+
+def compute_epss_movers(conn):
+    """Store the top risers and fallers for the latest day that has rows, over each
+    window in MOVERS_WINDOWS. Each window compares that day with the latest loaded
+    day at least window_days before it (thinned days have no rows and are passed over).
+    Re-running replaces that day's movers, so the daily job can run more than once."""
+    latest = conn.execute(
+        "SELECT score_date, model_version FROM epss_history_days WHERE row_count > 0 ORDER BY score_date DESC LIMIT 1"
+    ).fetchone()
+    if not latest:
+        print("epss_movers: no EPSS history loaded, nothing to compare")
+        return
+    now, now_model = latest
+    with conn.transaction():
+        conn.execute("DELETE FROM epss_movers WHERE score_date = %s", (now,))
+        for days in MOVERS_WINDOWS:
+            earlier = conn.execute(
+                """
+                SELECT score_date, model_version FROM epss_history_days
+                WHERE row_count > 0 AND score_date <= %s::date - %s::int
+                ORDER BY score_date DESC LIMIT 1
+                """,
+                (now, days),
+            ).fetchone()
+            if not earlier:
+                print(f"  {days:>2}-day window: no loaded day on or before {days} days earlier, skipped")
+                continue
+            then, then_model = earlier
+            conn.execute(
+                "INSERT INTO epss_movers (score_date, window_days, direction, rank, cve_id, was, now, change,"
+                " from_date, same_model)" + MOVERS_SELECT,
+                {"now": now, "then": then, "days": days, "top": MOVERS_TOP, "same_model": then_model == now_model},
+            )
+            note = "" if then_model == now_model else f"  (model changed: {then_model} -> {now_model})"
+            print(f"  {days:>2}-day window: {then} -> {now}{note}")
+    print(f"epss_movers: top {MOVERS_TOP} risers and fallers stored for {now}")
 
 
 def thin_epss_history(conn, keep_daily=90, dry_run=False):
@@ -318,6 +453,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--epss-backfill", action="store_true",
                       help="load data/raw/epss/history/ files for days not in epss_history yet")
+    mode.add_argument("--epss-movers", action="store_true",
+                      help="store the top EPSS risers and fallers (1, 7, 30 days) for the latest loaded day")
     mode.add_argument("--epss-thin", action="store_true",
                       help="delete epss_history rows older than --keep-daily days, except Mondays")
     parser.add_argument("--delete-loaded", action="store_true",
@@ -339,11 +476,14 @@ def main():
     if not dsn:
         sys.exit("DATABASE_URL is not set (see .env.example)")
 
-    if args.epss_backfill or args.epss_thin:
+    if args.epss_backfill or args.epss_thin or args.epss_movers:
         with psycopg.connect(dsn, autocommit=True) as conn:  # each day commits in its own transaction
             conn.execute(SCHEMA)
             if args.epss_backfill:
                 backfill_epss_history(conn, delete_loaded=args.delete_loaded)
+                fill_missing_stats(conn)
+            elif args.epss_movers:
+                compute_epss_movers(conn)
             else:
                 thin_epss_history(conn, keep_daily=args.keep_daily, dry_run=args.dry_run)
         return
@@ -358,6 +498,8 @@ def main():
         print(f"epss:              {load_epss(cur):>7} rows")
         score_date, count = append_epss_history(cur)
         print(f"epss_history:      {count:>7} rows for {score_date}")
+        if caught_up := fill_missing_stats(conn):
+            print(f"epss_history_stats: caught up {caught_up} earlier days")
         print(f"attack_techniques: {load_attack(cur):>7} rows")
 
 

@@ -52,3 +52,152 @@ def test_index_serves_page(client):
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
     assert "kev-scout" in response.text
+
+
+# --- CVE detail page: /cve/{id} and /api/cve/{id} ------------------------------
+# Expected values come from plain SQL on the source tables, not from cve_detail.
+
+LOG4SHELL = "CVE-2021-44228"  # in KEV, and scored by EPSS every day
+NOT_IN_KEV = "CVE-2023-0028"  # in EPSS only (also an eval case)
+
+
+@pytest.fixture(scope="module")
+def db():
+    import psycopg
+
+    with psycopg.connect(os.environ["DATABASE_URL"]) as c:
+        yield c
+
+
+def test_cve_page_serves_html(client):
+    response = client.get(f"/cve/{LOG4SHELL}")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "/api/cve/" in response.text
+
+
+def test_cve_api_kev_fields_match_the_kev_row(client, db):
+    body = client.get(f"/api/cve/{LOG4SHELL}").json()
+    vendor, product, name, added, due, ransomware, cwes = db.execute(
+        "SELECT vendor_project, product, vulnerability_name, date_added, due_date, ransomware_use, cwes"
+        " FROM kev WHERE cve_id = %s",
+        (LOG4SHELL,),
+    ).fetchone()
+    kev = body["kev"]
+    assert (kev["vendor_project"], kev["product"], kev["vulnerability_name"]) == (vendor, product, name)
+    assert kev["date_added"] == added.isoformat()
+    assert kev["due_date"] == (due.isoformat() if due else None)
+    assert kev["ransomware"] == (ransomware == "Known")
+    assert kev["cwes"] == cwes
+
+
+def test_cve_api_epss_matches_the_epss_row(client, db):
+    body = client.get(f"/api/cve/{LOG4SHELL}").json()
+    epss, percentile, score_date = db.execute(
+        "SELECT epss, percentile, score_date FROM epss WHERE cve_id = %s", (LOG4SHELL,)
+    ).fetchone()
+    assert body["epss"]["epss"] == pytest.approx(epss)
+    assert body["epss"]["percentile"] == pytest.approx(percentile)
+    assert body["epss"]["score_date"] == score_date.isoformat()
+
+
+def test_cve_api_history_has_every_loaded_day(client, db):
+    """Log4Shell is scored every day, so its history is exactly the days that still have rows
+    (days cut by --epss-thin have row_count 0), oldest first, each value from epss_history."""
+    history = client.get(f"/api/cve/{LOG4SHELL}").json()["history"]
+    days = [d.isoformat() for (d,) in db.execute(
+        "SELECT score_date FROM epss_history_days WHERE row_count > 0 ORDER BY score_date"
+    )]
+    assert [p["score_date"] for p in history] == days
+    for p in (history[0], history[-1]):  # spot-check values: one primary-key lookup each
+        epss, percentile = db.execute(
+            "SELECT epss, percentile FROM epss_history WHERE score_date = %s AND cve_id = %s",
+            (p["score_date"], LOG4SHELL),
+        ).fetchone()
+        assert (p["epss"], p["percentile"]) == (pytest.approx(epss), pytest.approx(percentile))
+
+
+def test_cve_api_model_changes_match_the_days_table(client, db):
+    changes = client.get(f"/api/cve/{LOG4SHELL}").json()["model_changes"]
+    versions = db.execute("SELECT model_version FROM epss_history_days ORDER BY score_date").fetchall()
+    switches = sum(1 for a, b in zip(versions, versions[1:]) if a != b)
+    assert len(changes) == switches
+    assert all(c["from"] != c["to"] for c in changes)
+
+
+def test_cve_api_not_in_kev(client):
+    response = client.get(f"/api/cve/{NOT_IN_KEV}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["kev"] is None
+    assert body["epss"] is not None
+
+
+def test_cve_api_accepts_lowercase_id(client):
+    response = client.get(f"/api/cve/{LOG4SHELL.lower()}")
+    assert response.status_code == 200
+    assert response.json()["cve_id"] == LOG4SHELL
+
+
+@pytest.mark.parametrize("bad", ["not-a-cve", "CVE-2021", "CVE-21-44228", "CVE-2021-44228x"])
+def test_cve_api_rejects_malformed_id(client, bad):
+    assert client.get(f"/api/cve/{bad}").status_code == 400
+
+
+def test_cve_api_unknown_id_is_404(client):
+    response = client.get("/api/cve/CVE-2024-99731")  # well-formed, but in neither KEV nor EPSS
+    assert response.status_code == 404
+
+
+# --- EPSS trends page: /epss and /api/epss/trends ---------------------------------
+# Needs epss_history_stats, which make ingest fills. Expected values come from SQL on epss_history.
+
+
+def test_epss_page_serves_html(client):
+    response = client.get("/epss")
+    assert response.status_code == 200
+    assert "/api/epss/trends" in response.text
+
+
+def test_epss_trends_series_matches_raw_rows(client, db):
+    """The latest day's summary numbers, recomputed straight from that day's epss_history rows."""
+    series = client.get("/api/epss/trends").json()["series"]
+    assert series, "no epss_history_stats rows: run make ingest"
+    last = series[-1]
+    cves, ge_10, ge_50 = db.execute(
+        "SELECT count(*), count(*) FILTER (WHERE epss >= 0.1), count(*) FILTER (WHERE epss >= 0.5)"
+        " FROM epss_history WHERE score_date = %s",
+        (last["score_date"],),
+    ).fetchone()
+    assert (last["cves"], last["ge_10"], last["ge_50"]) == (cves, ge_10, ge_50)
+    assert [p["score_date"] for p in series] == sorted(p["score_date"] for p in series)
+
+
+def test_epss_trends_movers_match_raw_rows(client, db):
+    """The stored 7-day movers (make movers) agree with the raw rows of their two days."""
+    movers = client.get("/api/epss/trends?days=7").json()["movers"]
+    assert movers, "no epss_movers rows: run make movers"
+    assert len(movers["risers"]) == len(movers["fallers"]) == 10
+    changes = [r["change"] for r in movers["risers"]]
+    assert changes == sorted(changes, reverse=True)
+    top = movers["risers"][0]
+    was, now = (
+        db.execute("SELECT epss FROM epss_history WHERE score_date = %s AND cve_id = %s", (day, top["cve_id"])).fetchone()[0]
+        for day in (movers["from"], movers["to"])
+    )
+    assert (top["was"], top["now"]) == (pytest.approx(was), pytest.approx(now))
+    # Nothing rose more than the top riser between the two days.
+    biggest = db.execute(
+        """
+        SELECT max(a.epss - b.epss) FROM epss_history a
+        JOIN epss_history b ON b.score_date = %s AND b.cve_id = a.cve_id
+        WHERE a.score_date = %s
+        """,
+        (movers["from"], movers["to"]),
+    ).fetchone()[0]
+    assert top["change"] == pytest.approx(biggest)
+
+
+@pytest.mark.parametrize("days", [0, 2, 365])  # only the stored windows: 1, 7, 30
+def test_epss_trends_rejects_bad_days(client, days):
+    assert client.get(f"/api/epss/trends?days={days}").status_code == 422

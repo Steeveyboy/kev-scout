@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app import dashboard
 from app.agent import ask, ask_events
+from app.tools import CVE_PATTERN
 
 pool = ConnectionPool(os.environ.get("DATABASE_URL", ""), min_size=1, max_size=4, open=False)
 
@@ -116,6 +117,42 @@ def kev_stats():
     """Headline numbers and horoscope data for the dashboard."""
     with pool.connection(timeout=10) as conn:
         return dashboard.stats(conn)
+
+
+@app.get("/epss", include_in_schema=False)
+def epss_page():
+    return FileResponse(STATIC / "epss.html")
+
+
+@app.get("/api/epss/trends")
+def epss_trends(days: int = 7):
+    """EPSS across all CVEs: daily summary numbers, model changes, and the biggest movers over
+    `days` (1, 7 or 30: the windows ingest.py --epss-movers precomputes)."""
+    # Checked here, not with a Literal[1, 7, 30] type: a query string arrives as text ("7"),
+    # and a Literal of ints rejects it instead of converting it.
+    if days not in (1, 7, 30):
+        raise HTTPException(422, "days must be 1, 7 or 30")
+    with pool.connection(timeout=10) as conn:
+        return dashboard.epss_trends(conn, days)
+
+
+@app.get("/cve/{cve_id}", include_in_schema=False)
+def cve_page(cve_id: str):
+    """The CVE detail page. It reads the ID from its own URL and calls /api/cve/{cve_id}."""
+    return FileResponse(STATIC / "cve.html")
+
+
+@app.get("/api/cve/{cve_id}")
+def cve_api(cve_id: str):
+    """One CVE: its KEV entry, current EPSS, and EPSS history, with the days the EPSS model changed."""
+    cve_id = cve_id.strip().upper()
+    if not CVE_PATTERN.match(cve_id):
+        raise HTTPException(400, "not a CVE ID, expected CVE-YYYY-NNNN")
+    with pool.connection(timeout=10) as conn:
+        detail = dashboard.cve_detail(conn, cve_id)
+    if detail is None:
+        raise HTTPException(404, f"{cve_id} is not in KEV or EPSS")
+    return detail
 
 
 @app.get("/healthz")

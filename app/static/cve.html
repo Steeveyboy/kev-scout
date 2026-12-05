@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kev-scout CVE</title>
+<script>
+  // Same saved theme as the other pages, applied before the page paints.
+  try {
+    const saved = localStorage.getItem("theme");
+    if (saved) document.documentElement.dataset.theme = saved;
+  } catch {}
+</script>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
+    --border: #e2e2dc; --accent: #b4441f; --code: #f0efe9; --error: #a61b1b;
+    --chart: #b4441f;   /* validated against #ffffff */
+    --grid: #ecece6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
+      --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
+      --chart: #e0703f; /* validated against #1f1f1c */
+      --grid: #2c2c28;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
+    --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
+    --chart: #e0703f; --grid: #2c2c28;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; padding: 32px 16px 64px; }
+  a { color: var(--accent); }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  h1 .dot { color: var(--accent); font-family: system-ui, sans-serif; }
+  h2 { font-size: 1rem; margin: 0 0 12px; }
+  .sub, .muted { color: var(--muted); }
+  .sub { margin: 0 0 24px; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .nav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+  .pill {
+    padding: 4px 10px; font: inherit; font-size: .85rem; cursor: pointer; text-decoration: none; white-space: nowrap;
+    color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: 8px;
+  }
+  .pill:hover { color: var(--text); border-color: var(--muted); }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .top { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 12px; margin-bottom: 12px; }
+  @media (max-width: 760px) { .top { grid-template-columns: minmax(0, 1fr); } }
+  .badge {
+    display: inline-block; padding: 0 8px; border-radius: 999px; white-space: nowrap;
+    font-size: .72rem; font-weight: 600; color: var(--muted); border: 1px solid var(--border);
+  }
+  .badge.ransom { color: var(--panel); background: var(--error); border-color: var(--error); }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .vendor { color: var(--muted); font-size: .9rem; }
+  .name { font-weight: 600; font-size: 1.05rem; margin: 2px 0 8px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 12px 0 0; font-size: .9rem; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .cwes a { font-size: .75rem; text-decoration: none; padding: 0 6px; border-radius: 4px; background: var(--code); color: var(--muted); margin-right: 4px; }
+  .hero { font-size: 2.4rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .hero-label { color: var(--muted); font-size: .9rem; margin-bottom: 12px; }
+
+  /* Chart */
+  .chart-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .chart-head h2 { margin: 0; }
+  #chart { position: relative; margin-top: 12px; }
+  #chart svg { display: block; width: 100%; overflow: visible; }
+  #chart svg:focus { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+  .axis text, .note text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .note text.strong { fill: var(--text); font-weight: 600; }
+  .tooltip {
+    position: absolute; pointer-events: none; z-index: 2; padding: 6px 10px; font-size: .8rem; white-space: nowrap;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.12);
+  }
+  .tooltip strong { font-size: .95rem; font-variant-numeric: tabular-nums; }
+  .tooltip[hidden] { display: none; }
+  details.data { margin-top: 12px; font-size: .85rem; }
+  details.data summary { cursor: pointer; color: var(--muted); }
+  details.data table { border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  details.data th, details.data td { text-align: left; padding: 2px 16px 2px 0; border-bottom: 1px solid var(--border); }
+  details.data th { color: var(--muted); font-weight: 600; }
+  details.data .scroll { max-height: 320px; overflow: auto; }
+  #status { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1><span id="title">CVE</span> <span class="dot">&#9679;</span></h1>
+      <p class="sub" id="subtitle">Loading…</p>
+    </div>
+    <div class="nav">
+      <a class="pill" id="nvd" target="_blank" rel="noopener" hidden>NVD &#8599;</a>
+      <a class="pill" href="/dashboard">Dashboard</a>
+      <a class="pill" href="/epss">EPSS trends</a>
+      <a class="pill" id="ask" href="/">Ask &rarr;</a>
+      <button class="pill" id="theme" type="button" aria-label="Toggle dark mode"></button>
+    </div>
+  </header>
+
+  <p id="status"></p>
+  <div id="content" hidden>
+    <section class="top">
+      <div class="panel" id="kev"></div>
+      <div class="panel" id="epss"></div>
+    </section>
+    <section class="panel">
+      <div class="chart-head">
+        <h2>EPSS score over time</h2>
+        <span class="muted" id="chart-range"></span>
+      </div>
+      <div id="chart"></div>
+      <details class="data"><summary>Show data</summary><div class="scroll" id="table"></div></details>
+    </section>
+  </div>
+</main>
+
+<script>
+// --- Helpers ------------------------------------------------------------------
+// KEV text comes from CISA, so it is only ever set with textContent (via el / svg).
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c != null));
+  return node;
+}
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs = {}, text) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text != null) node.textContent = text;
+  return node;
+}
+// Round down, so 0.99999 shows as 99.9% and never as a certain 100%.
+const pct = (x) => (Math.floor(x * 1000) / 10).toFixed(1);
+// Percentile as "top X%", rounded up and never below 0.1%: a percentile of 1.0 is
+// the top of the list, and "higher than 100% of CVEs" would include itself.
+const topShare = (p) => Math.max(0.1, Math.ceil((1 - p) * 1000 - 1e-9) / 10).toFixed(1);
+// Dates are YYYY-MM-DD in UTC; keep them in UTC so a day never shifts by the viewer's time zone.
+const toMs = (s) => { const [y, m, d] = s.split("-").map(Number); return Date.UTC(y, m - 1, d); };
+const fmtDate = (s, opts = { year: "numeric", month: "short", day: "numeric" }) =>
+  new Date(toMs(s)).toLocaleDateString(undefined, { timeZone: "UTC", ...opts });
+
+// --- Theme toggle (same behaviour as the other pages) --------------------------
+const themeEl = document.getElementById("theme");
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const isDark = () => (document.documentElement.dataset.theme ?? (darkQuery.matches ? "dark" : "light")) === "dark";
+const showThemeLabel = () => { themeEl.textContent = isDark() ? "☀ Light" : "☾ Dark"; };
+themeEl.addEventListener("click", () => {
+  const next = isDark() ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("theme", next); } catch {}
+  showThemeLabel();
+});
+darkQuery.addEventListener("change", showThemeLabel);
+showThemeLabel();
+
+// --- Load -----------------------------------------------------------------------
+const cveId = decodeURIComponent(location.pathname.split("/").pop() || "").toUpperCase();
+const statusEl = document.getElementById("status");
+document.getElementById("title").textContent = cveId || "CVE";
+document.title = `${cveId} · kev-scout`;
+
+async function load() {
+  const res = await fetch(`/api/cve/${encodeURIComponent(cveId)}`);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    document.getElementById("subtitle").textContent = res.status === 404 ? "Not found." : "Could not load this CVE.";
+    statusEl.textContent = body.detail || `HTTP ${res.status}`;
+    return;
+  }
+  Object.assign(document.getElementById("nvd"), { href: `https://nvd.nist.gov/vuln/detail/${body.cve_id}`, hidden: false });
+  document.getElementById("ask").href = `/?q=${encodeURIComponent(
+    `Tell me about ${body.cve_id}: how likely is exploitation, and what related ATT&CK techniques should I watch for?`)}`;
+  document.getElementById("subtitle").textContent = body.kev
+    ? `${body.kev.vendor_project} ${body.kev.product} · ${body.kev.vulnerability_name}`
+    : "Not in the CISA Known Exploited Vulnerabilities catalog.";
+  drawKev(body.kev);
+  drawEpss(body.epss);
+  document.getElementById("content").hidden = false;
+  setUpChart(body);
+}
+
+// --- KEV and EPSS panels ----------------------------------------------------------
+function drawKev(k) {
+  const panel = document.getElementById("kev");
+  if (!k) {
+    panel.append(el("h2", { textContent: "CISA KEV" }),
+      el("p", { className: "muted", textContent: "Not in the KEV catalog: CISA has not confirmed exploitation in the wild. EPSS still estimates how likely it is." }));
+    return;
+  }
+  const badges = [el("span", { className: "badge", textContent: "in KEV" })];
+  if (k.ransomware) badges.push(el("span", { className: "badge ransom", textContent: "ransomware" }));
+  const row = (label, value) => value == null || value === "" ? [] : [el("dt", { textContent: label }), el("dd", {}, value)];
+  const cwes = k.cwes.length ? el("span", { className: "cwes" }, ...k.cwes.map((c) => {
+    const n = /^CWE-(\d+)$/.exec(c);
+    return n ? el("a", { href: `https://cwe.mitre.org/data/definitions/${n[1]}.html`, target: "_blank", rel: "noopener", textContent: c })
+             : el("span", { textContent: c });
+  })) : null;
+  panel.append(
+    el("h2", { textContent: "CISA KEV entry" }),
+    el("div", { className: "badges" }, ...badges),
+    el("div", { className: "vendor", textContent: `${k.vendor_project} · ${k.product}` }),
+    el("div", { className: "name", textContent: k.vulnerability_name }),
+    el("p", { textContent: k.short_description }),
+    el("dl", {},
+      ...row("Added to KEV", fmtDate(k.date_added)),
+      ...row("Due date", k.due_date ? `${fmtDate(k.due_date)} (US federal agencies)` : null),
+      ...row("Required action", k.required_action),
+      ...row("Weaknesses", cwes),
+      ...row("Notes", k.notes ? notes(k.notes) : null)));
+}
+
+// CISA notes are free text, usually URLs separated by " ; ". Only https URLs become links.
+function notes(text) {
+  const span = el("span");
+  text.split(/\s*;\s*/).filter(Boolean).forEach((part, i) => {
+    if (i) span.append(" · ");
+    span.append(/^https:\/\/\S+$/.test(part) ? el("a", { href: part, target: "_blank", rel: "noopener", textContent: part }) : part);
+  });
+  return span;
+}
+
+function drawEpss(e) {
+  const panel = document.getElementById("epss");
+  panel.append(el("h2", { textContent: "EPSS today" }));
+  if (!e) {
+    panel.append(el("p", { className: "muted", textContent: "No EPSS score for this CVE." }));
+    return;
+  }
+  panel.append(
+    el("div", { className: "hero", textContent: `${pct(e.epss)}%` }),
+    el("div", { className: "hero-label", textContent: "probability of exploitation in the next 30 days" }),
+    el("dl", {},
+      el("dt", { textContent: "Percentile" }), el("dd", { textContent: `top ${topShare(e.percentile)}% of all scored CVEs` }),
+      el("dt", { textContent: "Scored on" }), el("dd", { textContent: fmtDate(e.score_date) }),
+      el("dt", { textContent: "EPSS model" }), el("dd", { textContent: e.model_version })));
+}
+
+// --- Chart --------------------------------------------------------------------------
+// One series, so no legend: the title names it. Hand-drawn SVG, because no page
+// loads a library from the internet (the air-gapped install has none).
+const HEIGHT = 300;
+const M = { top: 44, right: 60, bottom: 28, left: 52 };
+const GAP_DAYS = 10;  // a longer gap between points is missing data: break the line there
+
+function setUpChart(body) {
+  const chartEl = document.getElementById("chart");
+  const points = body.history.map((p) => ({ ...p, t: toMs(p.score_date) }));
+  if (!points.length) {
+    chartEl.append(el("p", { className: "muted", textContent: "No EPSS history for this CVE in the loaded data." }));
+    return;
+  }
+  const span = body.history_span;
+  document.getElementById("chart-range").textContent =
+    `${points.length} ${points.length === 1 ? "day" : "days"} with a score, ${fmtDate(span.start)} to ${fmtDate(span.end)}`;
+  drawTable(points);
+  let lastWidth = 0;
+  new ResizeObserver(() => {
+    const width = Math.round(chartEl.clientWidth);
+    if (width && width !== lastWidth) { lastWidth = width; drawChart(chartEl, width, body, points); }
+  }).observe(chartEl);
+}
+
+// Smallest "nice" top for the y axis that clears the data, so low scores aren't a flat line at 0.
+function niceMax(v) {
+  for (const step of [0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1]) {
+    if (v * 1.1 <= step) return step;
+  }
+  return 1;
+}
+const tickLabel = (v, top) => {
+  const p = v * 100;
+  const digits = top >= 0.05 ? 0 : top >= 0.005 ? 1 : top >= 0.0005 ? 2 : 3;
+  return `${p.toFixed(digits)}%`;
+};
+
+function drawChart(chartEl, width, body, points) {
+  chartEl.replaceChildren();
+  const span = body.history_span;
+  const t0 = toMs(span.start), t1 = Math.max(toMs(span.end), t0 + 864e5);
+  const top = niceMax(Math.max(...points.map((p) => p.epss)));
+  const plotW = width - M.left - M.right, plotH = HEIGHT - M.top - M.bottom;
+  const x = (t) => M.left + ((t - t0) / (t1 - t0)) * plotW;
+  const y = (v) => M.top + plotH - (v / top) * plotH;
+
+  const root = svg("svg", { viewBox: `0 0 ${width} ${HEIGHT}`, height: HEIGHT, role: "img", tabindex: "0",
+    "aria-label": `EPSS score of ${body.cve_id} from ${span.start} to ${span.end}. Use the arrow keys to read values; the data table below has every value.` });
+
+  // Gridlines and y axis: hairline, solid, recessive.
+  const axis = svg("g", { class: "axis" });
+  for (let i = 0; i <= 4; i++) {
+    const v = (top * i) / 4;
+    axis.append(svg("line", { x1: M.left, x2: M.left + plotW, y1: y(v), y2: y(v), stroke: "var(--grid)", "stroke-width": 1 }));
+    axis.append(svg("text", { x: M.left - 8, y: y(v) + 4, "text-anchor": "end" }, tickLabel(v, top)));
+  }
+  // X axis: the first of each month; the year shows on January and on the first tick.
+  const start = new Date(t0);
+  let m = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + (start.getUTCDate() > 1 ? 1 : 0), 1));
+  const months = [];
+  for (; m.getTime() <= t1; m = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1))) months.push(m);
+  const every = Math.max(1, Math.ceil(months.length / Math.max(1, Math.floor(plotW / 70))));
+  months.forEach((d, i) => {
+    if (i % every) return;
+    const label = d.toLocaleDateString(undefined, { timeZone: "UTC", month: "short", ...(i === 0 || d.getUTCMonth() === 0 ? { year: "numeric" } : {}) });
+    axis.append(svg("text", { x: x(d.getTime()), y: HEIGHT - 8, "text-anchor": "middle" }, label));
+  });
+  root.append(axis);
+
+  // Annotations above the plot: EPSS model changes (row 2) and the KEV listing date (row 1).
+  const notesG = svg("g", { class: "note" });
+  const labelAt = (px, row, text, strong) => {
+    const anchor = px > M.left + plotW - 160 ? "end" : "start";
+    notesG.append(svg("text", { x: anchor === "end" ? px - 4 : px + 4, y: row === 1 ? 14 : 30, "text-anchor": anchor, class: strong ? "strong" : "" }, text));
+  };
+  for (const c of body.model_changes) {
+    const px = x(toMs(c.date));
+    notesG.append(svg("line", { x1: px, x2: px, y1: 20, y2: M.top + plotH, stroke: "var(--muted)", "stroke-width": 1, "stroke-dasharray": "4 3" }));
+    labelAt(px, 2, `EPSS model ${c.to} · scores not comparable across this line`);
+  }
+  if (body.kev) {
+    const added = body.kev.date_added, ta = toMs(added);
+    if (ta >= t0 && ta <= t1) {
+      const px = x(ta);
+      notesG.append(svg("line", { x1: px, x2: px, y1: 4, y2: M.top + plotH, stroke: "var(--text)", "stroke-width": 1.5 }));
+      labelAt(px, 1, `Added to KEV · ${fmtDate(added)}`, true);
+    } else {
+      // Outside the loaded history: pin the note to the nearer edge and say why.
+      const before = ta < t0;
+      const px = before ? M.left : M.left + plotW;
+      notesG.append(svg("text", { x: px, y: 14, "text-anchor": before ? "start" : "end", class: "strong" },
+        before ? `← Added to KEV ${fmtDate(added)}, before this history` : `Added to KEV ${fmtDate(added)}, after this history →`));
+    }
+  }
+  root.append(notesG);
+
+  // The line: 2px, round joins; broken where days are missing.
+  let d = "";
+  points.forEach((p, i) => {
+    const gap = i > 0 && (p.t - points[i - 1].t) / 864e5 > GAP_DAYS;
+    d += `${i === 0 || gap ? "M" : "L"}${x(p.t).toFixed(1)},${y(p.epss).toFixed(1)}`;
+  });
+  root.append(svg("path", { d, fill: "none", stroke: "var(--chart)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+
+  // Dots: every point when there are only a few (a single point has no line), plus the end dot.
+  const dot = (p) => svg("circle", { cx: x(p.t), cy: y(p.epss), r: 4, fill: "var(--chart)", stroke: "var(--panel)", "stroke-width": 2 });
+  if (points.length <= 3) points.forEach((p) => root.append(dot(p)));
+  else root.append(dot(points[points.length - 1]));
+  const last = points[points.length - 1];
+  root.append(svg("text", { x: x(last.t) + 8, y: y(last.epss) + 4, fill: "var(--text)", "font-size": 12, "font-weight": 600 }, `${pct(last.epss)}%`));
+
+  // Hover: a crosshair that snaps to the nearest day, and one tooltip.
+  const cross = svg("line", { y1: M.top, y2: M.top + plotH, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden" });
+  const focus = svg("circle", { r: 5, fill: "var(--chart)", stroke: "var(--panel)", "stroke-width": 2, visibility: "hidden" });
+  const hit = svg("rect", { x: M.left, y: M.top, width: plotW, height: plotH, fill: "transparent" });
+  root.append(cross, focus, hit);
+  const tip = el("div", { className: "tooltip", hidden: true });
+  chartEl.append(root, tip);
+
+  let current = points.length - 1;
+  const show = (i) => {
+    current = i;
+    const p = points[i], px = x(p.t), py = y(p.epss);
+    for (const [k, v] of [["x1", px], ["x2", px]]) cross.setAttribute(k, v);
+    focus.setAttribute("cx", px); focus.setAttribute("cy", py);
+    cross.setAttribute("visibility", "visible"); focus.setAttribute("visibility", "visible");
+    tip.replaceChildren(el("strong", { textContent: `${pct(p.epss)}%` }), el("br"),
+      el("span", { textContent: fmtDate(p.score_date, { weekday: "short", year: "numeric", month: "short", day: "numeric" }) }), el("br"),
+      el("span", { className: "muted", textContent: `percentile ${pct(p.percentile)}` }));
+    tip.hidden = false;
+    const left = px + 12 + tip.offsetWidth > width ? px - 12 - tip.offsetWidth : px + 12;
+    tip.style.left = `${left}px`;
+    tip.style.top = `${Math.max(0, Math.min(py - tip.offsetHeight / 2, HEIGHT - tip.offsetHeight))}px`;
+  };
+  const hide = () => { cross.setAttribute("visibility", "hidden"); focus.setAttribute("visibility", "hidden"); tip.hidden = true; };
+  const nearest = (t) => {
+    let lo = 0, hi = points.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (points[mid].t < t) lo = mid; else hi = mid; }
+    return t - points[lo].t <= points[hi].t - t ? lo : hi;
+  };
+  hit.addEventListener("pointermove", (ev) => {
+    const box = root.getBoundingClientRect();
+    const px = ((ev.clientX - box.left) / box.width) * width;
+    show(nearest(t0 + ((px - M.left) / plotW) * (t1 - t0)));
+  });
+  hit.addEventListener("pointerleave", hide);
+  root.addEventListener("focus", () => show(current));
+  root.addEventListener("blur", hide);
+  root.addEventListener("keydown", (ev) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1, Home: -points.length, End: points.length }[ev.key];
+    if (step === undefined) return;
+    ev.preventDefault();
+    show(Math.max(0, Math.min(points.length - 1, current + step)));
+  });
+}
+
+// Every value the chart shows, newest first: the tooltip is never the only way to read one.
+function drawTable(points) {
+  const rows = [...points].reverse().map((p) => el("tr", {},
+    el("td", { textContent: p.score_date }), el("td", { textContent: `${pct(p.epss)}%` }), el("td", { textContent: pct(p.percentile) })));
+  document.getElementById("table").append(el("table", {},
+    el("thead", {}, el("tr", {}, el("th", { textContent: "Date" }), el("th", { textContent: "EPSS" }), el("th", { textContent: "Percentile" }))),
+    el("tbody", {}, ...rows)));
+}
+
+load().catch((err) => {
+  document.getElementById("subtitle").textContent = "Could not load this CVE.";
+  statusEl.textContent = err.message;
+});
+</script>
+</body>
+</html>

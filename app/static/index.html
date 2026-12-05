@@ -28,11 +28,11 @@
     --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
   }
   header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-  #theme, #dash {
+  #theme, #dash, #epss {
     padding: 4px 10px; font-size: .85rem; font-weight: 400; white-space: nowrap; text-decoration: none; border-radius: 8px;
     color: var(--muted); background: transparent; border: 1px solid var(--border);
   }
-  #theme:hover, #dash:hover { color: var(--text); border-color: var(--muted); }
+  #theme:hover, #dash:hover, #epss:hover { color: var(--text); border-color: var(--muted); }
   * { box-sizing: border-box; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
@@ -140,6 +140,7 @@
       <p class="sub">What do I patch first? Answers cite the CVE and ATT&amp;CK IDs they used.</p>
     </div>
     <div style="display:flex; gap:8px">
+      <a id="epss" href="/epss">EPSS trends</a>
       <a id="dash" href="/dashboard">Dashboard &rarr;</a>
       <button id="theme" type="button" aria-label="Toggle dark mode"></button>
       <a class="gh" href="https://github.com/Steeveyboy/kev-scout" target="_blank" rel="noopener" aria-label="kev-scout on GitHub" title="kev-scout on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
@@ -327,7 +328,7 @@ function badge(text, kind = "") {
 // A link for a CVE or ATT&CK ID; anything else stays plain text.
 function idLink(id) {
   let href = null;
-  if (/^CVE-\d{4}-\d{4,}$/.test(id)) href = `https://nvd.nist.gov/vuln/detail/${id}`;
+  if (/^CVE-\d{4}-\d{4,}$/.test(id)) href = `/cve/${id}`;  // kev-scout's CVE page; NVD is linked from there
   const t = /^(T\d{4})(?:\.(\d{3}))?$/.exec(id);
   if (t) href = `https://attack.mitre.org/techniques/${t[1]}${t[2] ? "/" + t[2] : ""}/`;
   return href
@@ -426,7 +427,7 @@ function renderMarkdown(text) {
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\b(CVE-\d{4}-\d{4,})\b/g,
-      '<a href="https://nvd.nist.gov/vuln/detail/$1" target="_blank" rel="noopener">$1</a>')
+      '<a href="/cve/$1" target="_blank" rel="noopener">$1</a>')
     .replace(/\b(T\d{4})(?:\.(\d{3}))?\b/g, (m, base, sub) =>
       `<a href="https://attack.mitre.org/techniques/${base}${sub ? "/" + sub : ""}/" target="_blank" rel="noopener">${m}</a>`);
 

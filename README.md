@@ -28,7 +28,7 @@ flowchart LR
  
 | Component | Role |
 | --- | --- |
-| **FastAPI app** | `/ask` runs a single LLM loop with four tools; `/healthz` and `/readyz` for probes |
+| **FastAPI app** | `/ask` runs a single LLM loop with four tools; `/dashboard` lists KEV; `/cve/<id>` shows one CVE's KEV entry, EPSS, and EPSS over time; `/epss` shows EPSS trends across all CVEs; `/healthz` and `/readyz` for probes |
 | **Ollama** | Serves a small chat model and `nomic-embed-text`, in-cluster |
 | **Postgres + pgvector** | Holds KEV and EPSS as tables and ATT&CK/KEV text as embeddings |
 | **Ingest Job** | One-off, idempotent load of the data snapshots |

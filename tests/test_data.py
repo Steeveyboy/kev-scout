@@ -57,3 +57,38 @@ def test_history_one_score_per_cve_per_day(conn):
         "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'epss_history'::regclass AND contype = 'p'"
     ).fetchone()[0]
     assert pk == "PRIMARY KEY (score_date, cve_id)"
+
+
+def test_every_loaded_day_has_stats(conn):
+    """ingest.py computes epss_history_stats for each day it loads, and catches up older days.
+    For a day that still has its rows, the stats count every row."""
+    bad = conn.execute(
+        """
+        SELECT d.score_date, d.row_count, s.cves FROM epss_history_days d
+        LEFT JOIN epss_history_stats s USING (score_date)
+        WHERE d.row_count > 0 AND s.cves IS DISTINCT FROM d.row_count
+        """
+    ).fetchall()
+    assert bad == []
+
+
+def test_movers_are_complete_and_ranked(conn):
+    """Each stored (day, window, direction) has ranks 1..n with no gaps, and rank 1 is the
+    biggest move: risers' change never goes up with rank, fallers' never goes down.
+    An empty table passes: make movers has not run yet."""
+    gaps = conn.execute(
+        """
+        SELECT score_date, window_days, direction FROM epss_movers
+        GROUP BY 1, 2, 3 HAVING min(rank) <> 1 OR max(rank) <> count(*)
+        """
+    ).fetchall()
+    out_of_order = conn.execute(
+        """
+        SELECT score_date, window_days, direction, rank FROM (
+            SELECT *, lag(change) OVER (PARTITION BY score_date, window_days, direction ORDER BY rank) AS prev
+            FROM epss_movers
+        ) m
+        WHERE CASE direction WHEN 'riser' THEN change > prev ELSE change < prev END
+        """
+    ).fetchall()
+    assert gaps == [] and out_of_order == []

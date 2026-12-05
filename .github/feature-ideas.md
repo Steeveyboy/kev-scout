@@ -38,12 +38,54 @@ Items marked **Done** are kept so the numbering stays stable.
 
 ## UI
 
-16. **Clickable citations.** Make CVE and technique IDs in answers link to the dashboard row or the ATT&CK page.
+16. **Partly done (CVEs, via #18): clickable citations.** Make CVE and technique IDs in answers link to the dashboard row or the ATT&CK page.
 17. **"Show your work" panel.** Show the tool calls and their arguments under each answer, for trust and for debugging.
+18. **Done: CVE detail page with EPSS over time.** Clicking any CVE opens a kev-scout page for it, instead of NVD.
+    - **Built.** `/cve/<id>` (`app/static/cve.html`) and `/api/cve/<id>` (`cve_detail` in `app/dashboard.py`); tests in `tests/test_api.py`. Chat answers open it in a new tab, the dashboard in the same tab. The history query joins `epss_history_days` to `epss_history` (one primary-key probe per day; ~40 ms for 338 days) and skips thinned days because they have no rows, so it does not need `thinned_at`. Not testable on today's data: every KEV entry has an EPSS score, so the "in KEV, no EPSS" view is only checked by reading the code.
+    - The notes below are the original plan.
+    - **What the page shows.**
+      - The KEV entry: vendor / product, name, description, required action, date added, due date, ransomware use, CWEs, notes.
+      - Current EPSS: score, percentile, score date, model version.
+      - A chart of the EPSS score over time from `epss_history`, annotated with the date the CVE was added to KEV.
+      - Also annotate where `model_version` changes (2026-06-15 in the 2026 data). Every score moves that day, and without a marker the jump reads as real change.
+      - Keep an "NVD ↗" link on the page.
+    - **Where CVEs are links today.** All four go to NVD:
+      - chat answers: `linkify` in `app/static/index.html`
+      - dashboard cards
+      - the "oldest fossil" tile
+      - the "lucky CVE" line in `app/static/dashboard.html`
+      
+      Point them at `/cve/<id>`. This mostly covers #16 (clickable citations) for CVE IDs.
+    - **Backend.** Follow the existing pattern: a static page plus a JSON endpoint, with queries in `app/dashboard.py`.
+      - `GET /cve/{cve_id}` serves `app/static/cve.html`, which reads the ID from the URL.
+      - `GET /api/cve/{cve_id}` returns `{kev, epss, history: [{score_date, epss, percentile}], model_changes: [...]}`.
+      - Validate the ID with `CVE_PATTERN` from `app/tools.py`; 404 for a well-formed ID that is in neither KEV nor EPSS.
+      - The same data could back #3 (`get_cve` tool).
+    - **Query.** Do not use `WHERE cve_id = …`: the primary key is `(score_date, cve_id)`, so that reads the whole 6.7 GB table (parallel seq scan). Instead, drive one primary-key lookup per loaded day from `epss_history_days`: `WHERE (score_date, cve_id) IN (SELECT score_date, %s FROM epss_history_days WHERE thinned_at IS NULL)`. Measured at 213 ms for 338 days, with no new index. A `(cve_id, score_date)` index would make it ~1 ms but costs another ~4.6 GB (less after thinning).
+    - **Chart.** Hand-drawn inline SVG, like the rest of the UI.
+      - No chart library: no page loads external JavaScript, and a CDN would break the air-gapped install.
+      - X axis is real time, not one step per row. History is daily for recent days and weekly (Mondays) after thinning, so points are unevenly spaced.
+      - Y axis 0–1 (or 0–100%).
+      - Hover shows date and score.
+      - Must read in light and dark themes.
+    - **Edge cases.**
+      - Added to KEV before history starts: 82% of entries were added before 2026-01-01. Put the marker at the left edge with its date ("added 2021-12-10, before this history").
+      - In EPSS but not in KEV (chat answers can cite these, e.g. CVE-2023-0028): show EPSS and the chart, with "Not in KEV".
+      - In KEV but no EPSS score: show the KEV entry and "no EPSS score".
+      - Very new CVE with one or two points: show the points, not a broken line.
+      - Unknown or malformed ID: a clear not-found page.
+    - **Checks.**
+      - pytest for `/api/cve/{id}`: history dates match `epss_history_days` minus thinned days; the KEV fields match the `kev` row; bad ID gives 400; unknown ID gives 404.
+      - Each edge case above loads.
+      - Look at the page in both themes for one CVE added in 2026 (marker inside the chart) and one added before (marker at the edge).
+19. **Done: EPSS trends page.** `/epss` (`app/static/epss.html`) and `/api/epss/trends?days=N` (`epss_trends` in `app/dashboard.py`).
+    - **Shows.** Tiles (CVEs scored, CVEs at or above 10% and 50%, median score, each with its change over 30 days); charts of CVEs at or above 10%/50%, CVEs scored, and the 99th-percentile score, with the model change marked; a table of the daily numbers; the 10 biggest risers and fallers over 1, 7 or 30 days (warns if they are older than the newest data), linking to `/cve/<id>` with a KEV badge.
+    - **Data.** Daily numbers come from `epss_history_stats`, filled by `ingest.py` (see `.github/ingestion-plan.md`). Movers come from `epss_movers`, precomputed daily by `ingest.py --epss-movers` (`make movers`); the page reads them in a few milliseconds. They compare two days' rows, so they need days that are not thinned.
+    - **Known issue.** FIRST's files for 2026-11-25 to 2026-11-30 have lower scores across most CVEs, recovering on 2026-12-01 (same model version). Charts show the dip, and a mover window that starts or ends in it mostly lists that dip, not real changes. Not marked on the page yet.
 
 ## Suggested order
 
-1, 2, 9 and 10 are done. Next: 8 → 6 → 11.
+1, 2, 9, 10, 18 and 19 are done. Next: 8 → 6 → 11.
 
 - **8 (prompt injection)** is the roadmap eval. It needs a separate seeded database.
 - **6 (EPSS history)** changes ingest from truncate-and-reload to append, and unlocks 7.

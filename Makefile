@@ -13,7 +13,7 @@
 PG_PASSWORD ?= CHANGEME
 UV := uv run --env-file .env
 
-.PHONY: help setup db data ingest backfill thin run test tests verify cloud-db
+.PHONY: help setup db data ingest backfill movers thin run test tests verify cloud-db
 
 help:   ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
@@ -42,6 +42,9 @@ backfill: .env db   ## download + load EPSS history (EPSS_HISTORY_DAYS=90 or EPS
 	EPSS_HISTORY_DAYS=$(if $(filter-out 0,$(EPSS_HISTORY_WEEKS)),0,$(EPSS_HISTORY_DAYS)) \
 	EPSS_HISTORY_WEEKS=$(EPSS_HISTORY_WEEKS) ./scripts/fetch-data.sh
 	$(UV) scripts/ingest.py --epss-backfill $(if $(filter 1,$(DELETE_LOADED)),--delete-loaded)
+
+movers: .env db   ## store the top EPSS risers and fallers (1, 7, 30 days) for the latest day; run daily after ingest
+	$(UV) scripts/ingest.py --epss-movers
 
 # KEEP_DAILY: days kept in full; older days are cut to Mondays. DRY_RUN=1 only shows what would go.
 KEEP_DAILY ?= 90
