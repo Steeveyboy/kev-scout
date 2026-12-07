@@ -31,6 +31,7 @@ import gzip
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import psycopg
@@ -375,8 +376,12 @@ def compute_epss_movers(conn):
         print("epss_movers: no EPSS history loaded, nothing to compare")
         return
     now, now_model = latest
+    print(f"epss_movers: latest loaded day {now} (model {now_model})")
+    start = time.monotonic()
     with conn.transaction():
+        t = time.monotonic()
         conn.execute("DELETE FROM epss_movers WHERE score_date = %s", (now,))
+        print(f"  cleared earlier movers for {now} ({time.monotonic() - t:.1f}s)")
         for days in MOVERS_WINDOWS:
             earlier = conn.execute(
                 """
@@ -390,14 +395,18 @@ def compute_epss_movers(conn):
                 print(f"  {days:>2}-day window: no loaded day on or before {days} days earlier, skipped")
                 continue
             then, then_model = earlier
+            # Printed before the join, so if a run hangs the last line names the window it is stuck on.
+            print(f"  {days:>2}-day window: comparing {then} -> {now}...")
+            t = time.monotonic()
             conn.execute(
                 "INSERT INTO epss_movers (score_date, window_days, direction, rank, cve_id, was, now, change,"
                 " from_date, same_model)" + MOVERS_SELECT,
                 {"now": now, "then": then, "days": days, "top": MOVERS_TOP, "same_model": then_model == now_model},
             )
             note = "" if then_model == now_model else f"  (model changed: {then_model} -> {now_model})"
-            print(f"  {days:>2}-day window: {then} -> {now}{note}")
-    print(f"epss_movers: top {MOVERS_TOP} risers and fallers stored for {now}")
+            print(f"  {days:>2}-day window: {then} -> {now} done ({time.monotonic() - t:.1f}s){note}")
+        print("  committing...")
+    print(f"epss_movers: top {MOVERS_TOP} risers and fallers stored for {now} ({time.monotonic() - start:.1f}s total)")
 
 
 def thin_epss_history(conn, keep_daily=90, dry_run=False):
@@ -478,7 +487,11 @@ def main():
 
     if args.epss_backfill or args.epss_thin or args.epss_movers:
         with psycopg.connect(dsn, autocommit=True) as conn:  # each day commits in its own transaction
+            # The backend pid matches pg_stat_activity.pid, to see what a stuck run is waiting on.
+            print(f"connected (backend pid {conn.info.backend_pid}), creating schema if missing...")
+            t = time.monotonic()
             conn.execute(SCHEMA)
+            print(f"  schema ready ({time.monotonic() - t:.1f}s)")
             if args.epss_backfill:
                 backfill_epss_history(conn, delete_loaded=args.delete_loaded)
                 fill_missing_stats(conn)
