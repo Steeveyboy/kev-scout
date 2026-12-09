@@ -377,6 +377,13 @@ def compute_epss_movers(conn):
         return
     now, now_model = latest
     print(f"epss_movers: latest loaded day {now} (model {now_model})")
+    # The ingest just added ~420k rows for a new day. Until autovacuum analyzes them, the
+    # planner thinks that day is nearly empty and can pick a plan that runs for hours.
+    t = time.monotonic()
+    conn.execute("ANALYZE epss_history")
+    print(f"  analyzed epss_history ({time.monotonic() - t:.1f}s)")
+    # A bad plan should fail in a minute or two, not run on in the database after the job is killed.
+    conn.execute("SET statement_timeout = '120s'")
     start = time.monotonic()
     with conn.transaction():
         t = time.monotonic()
@@ -486,7 +493,8 @@ def main():
         sys.exit("DATABASE_URL is not set (see .env.example)")
 
     if args.epss_backfill or args.epss_thin or args.epss_movers:
-        with psycopg.connect(dsn, autocommit=True) as conn:  # each day commits in its own transaction
+        # connect_timeout and lock_timeout: fail with a clear error instead of waiting on a stuck session.
+        with psycopg.connect(dsn, autocommit=True, connect_timeout=30, options="-c lock_timeout=60000") as conn:  # each day commits in its own transaction
             # The backend pid matches pg_stat_activity.pid, to see what a stuck run is waiting on.
             print(f"connected (backend pid {conn.info.backend_pid}), creating schema if missing...")
             t = time.monotonic()
@@ -505,7 +513,7 @@ def main():
     if missing:
         sys.exit("missing snapshots, run scripts/fetch-data.sh first:\n  " + "\n  ".join(missing))
 
-    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+    with psycopg.connect(dsn, connect_timeout=30, options="-c lock_timeout=60000") as conn, conn.cursor() as cur:
         cur.execute(SCHEMA)
         print(f"kev:               {load_kev(cur):>7} rows")
         print(f"epss:              {load_epss(cur):>7} rows")

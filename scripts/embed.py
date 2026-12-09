@@ -171,7 +171,7 @@ def main():
     if not dsn:
         sys.exit("DATABASE_URL is not set (see .env.example)")
 
-    with psycopg.connect(dsn) as conn:
+    with psycopg.connect(dsn, connect_timeout=30, options="-c lock_timeout=60000") as conn:
         if "--rebuild" in sys.argv[1:]:
             print("--rebuild: dropping the documents table")
             conn.execute("DROP TABLE IF EXISTS documents")
