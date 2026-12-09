@@ -83,6 +83,8 @@ Items marked **Done** are kept so the numbering stays stable.
     - **Data.** Daily numbers come from `epss_history_stats`, filled by `ingest.py` (see `.github/ingestion-plan.md`). Movers come from `epss_movers`, precomputed daily by `ingest.py --epss-movers` (`make movers`); the page reads them in a few milliseconds. They compare two days' rows, so they need days that are not thinned.
     - **Known issue.** FIRST's files for 2026-11-25 to 2026-11-30 have lower scores across most CVEs, recovering on 2026-12-01 (same model version). Charts show the dip, and a mover window that starts or ends in it mostly lists that dip, not real changes. Not marked on the page yet.
 
+20. **Cyber risk index.** A daily "market index" for vulnerability risk, with sectors, breadth, a fear gauge and a satirical market report, built on `epss_history_stats`. Plan in `.github/risk-index-plan.md`.
+
 ## Suggested order
 
 1, 2, 9, 10, 18 and 19 are done. Next: 8 → 6 → 11.
