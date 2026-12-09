@@ -201,7 +201,7 @@ The per-day index query drives primary-key lookups on `epss_history (score_date,
 3. Templated daily report.
 4. NVD ingest (`cve`, `cve_cpe`) → v2 cap-weighted, rolling CVSS by device type, insider-trading tile.
 5. News ticker from data already loaded.
-6. LLM-written report with a grounding grader.
+6. LLM-written report with a grounding grader: the "Why did the index move?" analyst (feature #22), checked by the answer check (#21).
 7. Exposure layer → v3 float-adjusted.
 
 Each step gets a check against an independent oracle, as `tests/oracle.py` does for the tools. For the index: recompute one day's level in plain Python from that day's raw EPSS CSV (keep one test day's file) and compare with `index_daily`.

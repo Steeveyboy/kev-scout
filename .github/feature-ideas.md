@@ -83,7 +83,34 @@ Items marked **Done** are kept so the numbering stays stable.
     - **Data.** Daily numbers come from `epss_history_stats`, filled by `ingest.py` (see `.github/ingestion-plan.md`). Movers come from `epss_movers`, precomputed daily by `ingest.py --epss-movers` (`make movers`); the page reads them in a few milliseconds. They compare two days' rows, so they need days that are not thinned.
     - **Known issue.** FIRST's files for 2026-11-25 to 2026-11-30 have lower scores across most CVEs, recovering on 2026-12-01 (same model version). Charts show the dip, and a mover window that starts or ends in it mostly lists that dip, not real changes. Not marked on the page yet.
 
+## Risk index
+
 20. **Cyber risk index.** A daily "market index" for vulnerability risk, with sectors, breadth, a fear gauge and a satirical market report, built on `epss_history_stats`. Plan in `.github/risk-index-plan.md`.
+
+## Agentic
+
+Features that let the agent check its own work and investigate on its own. The default model is `qwen3.5:4b`; larger open-weight models are available, so model size is something to measure (#11), not a limit.
+
+21. **Answer check: the agent verifies its own answers.** After the loop in `ask_events` (`app/agent.py`) produces an answer, check every CVE ID and number in it against the data before the user sees it.
+    - **Check in code, not with the model.** Pull out the CVE IDs and probabilities, then look each one up: is the CVE in a tool result or in the database, and does the score next to it match `epss` within 0.005? Asking a model to judge another model's answer shares its blind spots; a lookup does not. This is the `grounded` and `epss_value` graders from `evals/graders.py` running live.
+    - **Pairing numbers with CVEs** is the hard part. Start simple: a number belongs to the CVE named on the same line or bullet. Numbers that can't be paired are reported, not guessed.
+    - **One revision at most.** If the check finds problems, send the model one message listing them with the true values and ask it to rewrite. If the rewrite still fails, show the answer with the failed items marked "unverified" rather than hiding it. Never loop.
+    - **UI.** A new stream event, `check`, with each CVE's status: checked, corrected, or unverified. Shown as a small badge next to each CVE; overlaps with #17 ("Show your work").
+    - **Code.** `cves_in` and `probabilities_in` move from `evals/graders.py` into `app/`, and the graders import them from there: the app must not import from `evals`.
+    - **Evals.**
+      - Unit tests, no model: feed the checker answers with planted errors (wrong score, CVE not in any result, CVE that doesn't exist) and check it catches each.
+      - The agent suite run with the check on and off: change in `grounded`, `epss_value` and `admits_unknown`, against extra latency and how often a revision was needed. Run it per model size: a larger model may need the check less.
+22. **"Why did the index move?" analyst.** When a risk index (#20) moves more than usual, an agent investigates and writes the explanation for the daily report.
+    - **When it runs.** In the daily job after the index is computed, if the day's move is more than twice the standard deviation of daily moves over the last 30 days, or the day has an event (split, halt, addition, rebalance). Quiet days get the templated report.
+    - **The arithmetic has an exact answer.** The index is a weighted sum, so each constituent's contribution to the day's move is `Δ(epss × weight) / divisor`, and the contributions add up exactly to the move. A deterministic `index_attribution(index, date)` tool returns them, by CVE and by sector. The agent explains the move; it never computes it.
+    - **Tools.** `index_attribution`, `index_events(date)` (split, halt, addition), `kev_added(date)`, a `get_cve` detail tool (#3, data from `/api/cve/<id>`), and later advisories from the news ticker. Each is checked against `tests/oracle.py` first.
+    - **Steps.** An investigation takes more steps than a question: make `MAX_STEPS` a parameter instead of the constant 8.
+    - **Output.** Stored in an `index_reports` table (index, date, text, the facts used, model, check result) and shown on `/index`. The answer check (#21) runs on every report.
+    - **Evals.** Every past day has a known answer, so the 2026 history is the test set:
+      - Names the top 3 contributing CVEs and the leading sector.
+      - Every number grounded (#21).
+      - Trap days: the 2026-06-15 model change (should say "split", not "rally"), the 2026-11-25 feed anomaly (should say "halt" or "data issue", not "crash"), and a day with a KEV addition (should know the divisor absorbed it).
+    - **Prompt injection.** Once advisories feed in, this is the most exposed agent in the app: it reads third-party text and publishes the result. Include it in #8.
 
 ## Suggested order
 
@@ -92,3 +119,4 @@ Items marked **Done** are kept so the numbering stays stable.
 - **8 (prompt injection)** is the roadmap eval. It needs a separate seeded database.
 - **6 (EPSS history)** changes ingest from truncate-and-reload to append, and unlocks 7.
 - **11 (model comparison)** reads the saved `evals/results/*.json`; with 13 cases it now has enough to compare models on.
+- **21 (answer check)** needs only the current agent and graders, so it can be built any time. **22 (index analyst)** needs the risk index (#20, plan steps 1–2) and uses #21.
