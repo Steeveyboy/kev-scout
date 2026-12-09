@@ -28,10 +28,10 @@ flowchart LR
  
 | Component | Role |
 | --- | --- |
-| **FastAPI app** | `/ask` runs a single LLM loop with four tools; `/dashboard` lists KEV; `/cve/<id>` shows one CVE's KEV entry, EPSS, and EPSS over time; `/epss` shows EPSS trends across all CVEs; `/healthz` and `/readyz` for probes |
-| **Ollama** | Serves a small chat model and `nomic-embed-text`, in-cluster |
+| **FastAPI app** | `/ask` (and `/ask/stream`) runs a single LLM loop with four tools; `/dashboard` lists KEV; `/cve/<id>` shows one CVE's KEV entry, EPSS, and EPSS over time; `/epss` shows EPSS trends across all CVEs; `/api/*` serves the JSON behind those pages; `/healthz` and `/readyz` for probes |
+| **Ollama** | Serves a small chat model and `nomic-embed-text`, in-cluster. Any OpenAI-compatible API can replace it (the GKE deploy does) |
 | **Postgres + pgvector** | Holds KEV and EPSS as tables and ATT&CK/KEV text as embeddings |
-| **Ingest Job** | One-off, idempotent load of the data snapshots |
+| **Ingest Job** | Idempotent load and embed of the data snapshots: a daily CronJob in the Helm chart, a one-off service in Docker Compose |
  
 Agent tools:
  
@@ -69,11 +69,11 @@ To deploy to Google Cloud (GKE Autopilot, chat through an external OpenAI-compat
  
 ## Roadmap
  
-- [ ] App and ingest running under `docker compose`
-- [ ] Helm chart, installable on minikube
+- [x] App and ingest running under `docker compose`
+- [x] Helm chart, installable on minikube
 - [ ] CI/CD on GitHub Actions with keyless auth to GCP
 - [ ] Air-gapped profile: install bundle, images by digest, default-deny NetworkPolicy
-- [ ] Same chart on GKE Autopilot
+- [x] Same chart on GKE Autopilot (chat and embeddings through an external OpenAI-compatible API, not in-cluster Ollama)
 - [ ] Evaluation suite, including indirect prompt-injection tests (in progress: tool choice, ranking, grounding and hallucination traps done; prompt injection not started)
 
 ## Limitations

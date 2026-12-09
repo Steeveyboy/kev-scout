@@ -23,6 +23,9 @@ last 90 days and only Mondays before that.
 
     uv run --env-file .env scripts/ingest.py --epss-thin --dry-run              # what would go
     uv run --env-file .env scripts/ingest.py --epss-thin [--keep-daily 90]
+
+Before changing this file, read the rules in .github/ingestion-plan.md
+("Rules for changing ingest and embed").
 """
 
 import argparse

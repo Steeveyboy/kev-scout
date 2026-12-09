@@ -13,6 +13,9 @@ After changing EMBED_MODEL, the stored vectors no longer match new queries.
 Drop and re-embed everything (the documents table is derived data):
 
     uv run --env-file .env scripts/embed.py --rebuild
+
+Before changing this file, read the rules in .github/ingestion-plan.md
+("Rules for changing ingest and embed").
 """
 
 import hashlib

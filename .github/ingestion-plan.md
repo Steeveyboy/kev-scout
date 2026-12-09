@@ -18,7 +18,7 @@ Fetch and load are separate so the load step needs no network access, which is w
 
 ## Running it
 
-Requires the pgvector container (`pgv`, port 5433), local Ollama with `nomic-embed-text`, and a `.env` with `DATABASE_URL` (and optionally `OLLAMA_URL`, see `.env.example`).
+Requires the pgvector container (`pgv`, port 5433), an embeddings endpoint (local Ollama with `nomic-embed-text` by default), and a `.env` with `DATABASE_URL` and the model settings (`LLM_API_ENDPOINT`, `EMBED_API_ENDPOINT`, `EMBED_MODEL`; see `.env.example`).
 
 ```bash
 ./scripts/fetch-data.sh
@@ -50,6 +50,16 @@ make backfill EPSS_HISTORY_WEEKS=13                 # one day a week (Mondays) i
 
 `kev` joins to `epss` and `epss_history` on `cve_id`; `epss_history` joins to `epss_history_days` on `score_date`. `documents.source` is `kev` or `attack`, and `source_id` is the CVE or technique ID. Indexes: `kev (date_added)`, `kev (lower(vendor_project))`, and HNSW cosine on `documents (embedding)`.
 
+## Rules for changing ingest and embed
+
+What a change to `scripts/ingest.py` or `scripts/embed.py` must not break. The reasons are under [Design decisions](#design-decisions).
+
+1. **Only `fetch-data.sh` uses the internet.** `ingest.py` reads files under `data/raw/` and talks only to Postgres: no HTTP, no downloads. The air-gapped profile carries the files in, so an ingest that reaches out fails there.
+2. **`embed.py` talks only to `EMBED_API_ENDPOINT`** (an OpenAI-compatible API, in-cluster Ollama when air-gapped), plus Postgres. No other hosts, no model or data downloads.
+3. **Schema changes must be safe to re-run.** The schema is the `SCHEMA` strings in `ingest.py` and `embed.py`, run on every start; there is no migration tool. Use `CREATE ... IF NOT EXISTS`. `CREATE TABLE IF NOT EXISTS` does not change a table that already exists, so a new column on an existing table needs `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` as well (example: `epss_history_days.thinned_at`).
+4. **Every step can be stopped and re-run.** The main load replaces `kev`, `epss` and `attack_techniques` in one transaction; the backfill and thinning commit one day at a time and skip finished days; embed skips rows whose content hash is unchanged and commits each batch. A new step follows the same pattern: running it twice gives the same result as running it once.
+5. **`documents` is derived data.** After changing `EMBED_MODEL` or `EMBED_DIM`, run `embed.py --rebuild`; old vectors do not match new queries.
+
 ## Design decisions
 
 - **Idempotent by replacement.** Each run truncates and reloads `kev`, `epss` and `attack_techniques` in one transaction, so a failed run leaves the previous data in place and re-running never duplicates rows.
@@ -72,4 +82,4 @@ make backfill EPSS_HISTORY_WEEKS=13                 # one day a week (Mondays) i
 
 ## Not built yet
 
-- **Containerised ingest.** The script runs from the host with `uv`; it is not yet a `docker compose` service or Kubernetes Job.
+- **EPSS backfill in Kubernetes.** Ingest runs as the `ingest` service in `compose.yaml` and as the daily `ingest` CronJob in the Helm chart, but the backfill is not wired into the chart, and the Postgres volume (1 Gi) is too small for much history.
