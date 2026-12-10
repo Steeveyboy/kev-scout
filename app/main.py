@@ -14,8 +14,8 @@ from fastapi.responses import FileResponse, StreamingResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from app import dashboard
-from app.agent import ask, ask_events
+from app import ask_api, dashboard
+from app.agent import CHAT_MODEL, ask, ask_events
 from app.tools import CVE_PATTERN
 
 pool = ConnectionPool(os.environ.get("DATABASE_URL", ""), min_size=1, max_size=4, open=False)
@@ -93,6 +93,40 @@ INDEX_HTML = STATIC / "index.html"
 @app.get("/", include_in_schema=False)
 def index():
     return FileResponse(INDEX_HTML)
+
+
+@app.get("/ask/lab", include_in_schema=False)
+def ask_lab_page():
+    """The experimental Ask page (docs/ask-experiments.md). / keeps the original."""
+    return FileResponse(STATIC / "ask-lab.html")
+
+
+@app.get("/api/ask/meta")
+def ask_meta():
+    """Data freshness, headline numbers, model name and starter questions for the Ask lab page."""
+    with pool.connection(timeout=10) as conn:
+        body = ask_api.meta(conn)
+    body["model"] = CHAT_MODEL
+    return body
+
+
+@app.get("/api/ask/cves")
+def ask_cves(ids: str = Query(..., max_length=2000)):
+    """Short facts and an EPSS sparkline for up to 25 CVEs (comma-separated), for the
+    chips and hover cards on the Ask lab page. Unknown IDs come back with found=false."""
+    wanted = []
+    for raw in ids.split(","):
+        cve_id = raw.strip().upper()
+        if not cve_id:
+            continue
+        if not CVE_PATTERN.match(cve_id):
+            raise HTTPException(400, f"not a CVE ID: {cve_id[:40]!r}, expected CVE-YYYY-NNNN")
+        if cve_id not in wanted:
+            wanted.append(cve_id)
+    if not wanted or len(wanted) > 25:
+        raise HTTPException(400, "give 1 to 25 CVE IDs, comma-separated")
+    with pool.connection(timeout=10) as conn:
+        return ask_api.cve_cards(conn, wanted)
 
 
 @app.get("/dashboard", include_in_schema=False)
