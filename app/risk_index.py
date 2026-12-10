@@ -12,9 +12,11 @@ themselves.
 Each function takes an open psycopg connection, like app/tools.py.
 """
 
+import heapq
+import math
 from datetime import date, timedelta
 
-from app.epss_history import scores_on
+from app.epss_history import loaded_days, scores_on
 
 # --- What the indexes are ---------------------------------------------------------
 
@@ -255,17 +257,78 @@ def _row(conn, index_id, day):
     return rows[0] if rows else None
 
 
-def attribution(conn, index_id, day):
+NOT_IN_KEV = "Not in KEV"  # the by_sector bucket for Broad Market members that are not KEV entries
+
+
+def prices_as_of(day, ids, computed_days, lookup):
+    """Each CVE's price on `day` exactly as make index priced it: its score that day, or
+    else its score on the latest earlier computed day that has one (a "carried" price).
+
+    computed_days: the days ingest computes (loaded, unthinned, not halted), any order.
+    lookup(d, ids) -> {cve_id: epss} for the CVEs scored on d. Halt days are never
+    looked at, as in ingest. A CVE never scored on or before `day` is left out.
+    Pure, so it can be tested without a database.
+    """
+    prices = lookup(day, ids)
+    missing = set(ids) - set(prices)
+    for d in sorted((d for d in computed_days if d < day), reverse=True):
+        if not missing:
+            break
+        found = lookup(d, sorted(missing))
+        prices.update(found)
+        missing -= set(found)
+    return prices
+
+
+def contributions(members, now, then, divisor, sector_of_member, limit=None):
+    """The pure part of attribution(). members: [(cve_id, weight)]; now/then: prices on
+    the day and on prev_date (both from prices_as_of). Returns (top, by_sector, total,
+    count): the `limit` biggest contributions by size (all if None) as
+    (contribution, cve_id, was, now) tuples, the sum per sector, the exact sum of all
+    contributions, and how many are non-zero. Only the top ones are kept in a list,
+    so the 147k Broad Market members cost one pass and no per-member dicts.
+    """
+    sectors, parts, count = {}, [], 0
+
+    def each():
+        nonlocal count
+        for cve, weight in members:
+            c = weight * (now[cve] - then[cve]) / divisor
+            sector = sector_of_member(cve)
+            sectors.setdefault(sector, []).append(c)
+            parts.append(c)
+            if c:
+                count += 1
+                yield (c, cve, then[cve], now[cve])
+
+    key = lambda t: (abs(t[0]), t[1])
+    top = sorted(each(), key=key, reverse=True) if limit is None else heapq.nlargest(limit, each(), key=key)
+    by_sector = {s: math.fsum(v) for s, v in sectors.items()}
+    return top, by_sector, math.fsum(parts), count
+
+
+def _computed_days(conn):
+    return [d["score_date"] for d in loaded_days(conn) if not d["thinned"] and d["score_date"] not in HALT_DAYS]
+
+
+def attribution(conn, index_id, day, limit=None):
     """Each constituent's contribution to the index's move on `day`.
 
     The move is measured from prev_date (the last day the index was computed and not
     halted) with the basket and divisor in effect at the end of prev_date:
 
-        contribution = weight * (epss on day - epss on prev_date) / divisor(prev_date)
+        contribution = weight * (price on day - price on prev_date) / divisor(prev_date)
 
-    and the contributions add up to level(day) - level(prev_date). On a split day the
-    divisor absorbs every change, so the move is 0 by construction; a halted day is
-    not computed. Both return an empty list with the reason.
+    where a price is the CVE's EPSS score, or its last earlier score if it has none
+    that day (as make index prices it). The contributions add up to
+    level(day) - level(prev_date), and so do the by_sector sums: every member is in
+    exactly one bucket, its KEV sector or "Not in KEV" (Broad Market members outside
+    KEV). On a split day the divisor absorbs every change, so the move is 0 by
+    construction; a halted day is not computed. Both return an empty list with the reason.
+
+    limit: keep only the biggest `limit` contributions (None: all). `total` is always
+    the sum over every member. KEV-based indexes take well under a second; the Broad
+    Market reads two days of ~150k scores and takes a few seconds.
 
     Returns None if the index has no row for `day`.
     """
@@ -273,7 +336,8 @@ def attribution(conn, index_id, day):
     if row is None:
         return None
     out = {"index_id": index_id, "date": row["score_date"], "prev_date": row["prev_date"],
-           "level": row["level"], "move": None, "contributions": [], "by_sector": [], "reason": None}
+           "level": row["level"], "move": None, "total": None, "contributors": 0,
+           "contributions": [], "by_sector": [], "reason": None}
     if row["prev_date"] is None:
         out["reason"] = "base day: the index starts here at 100"
         return out
@@ -296,23 +360,27 @@ def attribution(conn, index_id, day):
         {"i": index_id, "p": row["prev_date"]},
     ).fetchall()
     ids = [m[0] for m in members]
-    _, now = scores_on(conn, row["score_date"], ids)
-    _, then = scores_on(conn, row["prev_date"], ids)
-    divisor = prev["divisor"]
-    contribs, sectors = [], {}
-    for cve, weight, vendor, product in members:
-        if cve not in now or cve not in then:
-            continue  # no score on one of the two days: priced at its last score, so no change
-        c = weight * (now[cve][0] - then[cve][0]) / divisor
-        sector = SECTORS[sector_of(vendor, product)] if vendor else None
-        if c:
-            contribs.append({"cve_id": cve, "was": then[cve][0], "now": now[cve][0], "contribution": c,
-                             "vendor_project": vendor, "product": product, "sector": sector})
-        if sector:
-            sectors[sector] = sectors.get(sector, 0.0) + c
-    contribs.sort(key=lambda x: (-abs(x["contribution"]), x["cve_id"]))
-    out["contributions"] = contribs
-    out["by_sector"] = sorted(({"sector": s, "contribution": c} for s, c in sectors.items()),
+    kev_info = {c: (v, p) for c, _, v, p in members if v is not None}
+    days = _computed_days(conn)
+    lookup = lambda d, wanted: {c: e for c, (e, _) in scores_on(conn, d, wanted)[1].items()}
+    now = prices_as_of(date.fromisoformat(row["score_date"]), ids, days, lookup)
+    then = prices_as_of(date.fromisoformat(row["prev_date"]), ids, days, lookup)
+
+    def sector_of_member(cve):
+        info = kev_info.get(cve)
+        return SECTORS[sector_of(*info)] if info else NOT_IN_KEV
+
+    top, by_sector, total, count = contributions(
+        [(c, w) for c, w, _, _ in members], now, then, prev["divisor"], sector_of_member, limit)
+    out["total"] = total
+    out["contributors"] = count
+    out["contributions"] = [
+        {"cve_id": cve, "was": was, "now": nw, "contribution": c,
+         "vendor_project": kev_info.get(cve, (None, None))[0], "product": kev_info.get(cve, (None, None))[1],
+         "sector": sector_of_member(cve)}
+        for c, cve, was, nw in top
+    ]
+    out["by_sector"] = sorted(({"sector": s, "contribution": c} for s, c in by_sector.items()),
                               key=lambda x: -abs(x["contribution"]))
     return out
 
@@ -363,14 +431,16 @@ def report(conn, day=None):
     if resumed:
         since = f" since {kev['prev_date']}, the last day before the halt"
     elif gap > 1:
-        since = f" over the {gap} days since {kev['prev_date']} (history before the last 90 days is kept weekly)"
+        since = (f" in the week to {day_s} (a weekly move, from {kev['prev_date']}: history before the last "
+                 "90 days is kept weekly)")
     else:
         since = ""
     facts = {"date": day_s, "prev_date": kev["prev_date"], "kev_level": kev["level"], "kev_change_pct": change.get("kev"),
              "broad_level": rows.get("broad", {}).get("level"), "broad_change_pct": change.get("broad"),
              "advancers": kev["advancers"], "decliners": kev["decliners"], "unchanged": kev["unchanged"],
              "fear_gauge": rows.get("broad", {}).get("volatility"), "ipos": ipos,
-             "expected_exploited": kev["price_sum"], "halted": kev["halted"], "split": kev["split"]}
+             "expected_exploited": kev["price_sum"], "halted": kev["halted"], "split": kev["split"],
+             "interval_days": gap or None, "weekly": gap > 1 and not resumed}
     paragraphs = []
 
     if kev["prev_date"] is None:
@@ -398,10 +468,12 @@ def report(conn, day=None):
         if abs(pct) >= 2:
             headline = (f"Exploit frenzy: KEV Blue Chip jumps {pct:.1f}%." if pct > 0
                         else f"Patch rally: KEV Blue Chip sheds {-pct:.1f}%.")
+        if facts["weekly"]:
+            headline = f"Week to {day_s}: {headline}"
         if resumed:
             headline = f"Trading resumes after the halt; KEV Blue Chip {'up' if pct >= 0 else 'down'} {abs(pct):.1f}% on the gap."
         sent = _moved("The KEV Blue Chip", pct, kev["level"]) + since
-        att = attribution(conn, "kev", day)
+        att = attribution(conn, "kev", date.fromisoformat(day_s))
         top = None
         if att and att["contributions"]:
             want_up = pct >= 0

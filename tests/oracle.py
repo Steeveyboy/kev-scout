@@ -111,3 +111,25 @@ def expected_kev_levels(days, kev_added, scores, halt_days):
             last[c] = s.get(c, last.get(c))
         prev_model = model
     return levels
+
+
+def load_kev_vendors(conn):
+    """{cve_id: (vendor_project, product)} for every KEV entry, for sub-index baskets."""
+    return {c: (v, p) for c, v, p in conn.execute("SELECT cve_id, vendor_project, product FROM kev").fetchall()}
+
+
+# Sector spot checks, written by hand from what each product is (not from
+# app/risk_index.py): famous KEV entries and the sector they must land in.
+EXPECTED_SECTORS = {
+    "CVE-2014-6271": "os",          # Shellshock, GNU Bash
+    "CVE-2017-0144": "os",          # EternalBlue, Windows SMBv1
+    "CVE-2018-13379": "edge-vpn",   # Fortinet FortiOS SSL VPN
+    "CVE-2019-11510": "edge-vpn",   # Pulse Connect Secure
+    "CVE-2021-21972": "virt",       # VMware vCenter
+    "CVE-2021-30551": "browsers",   # Chromium V8
+    "CVE-2021-34473": "collab",     # ProxyShell, Exchange Server
+    "CVE-2021-44228": "enterprise", # Log4Shell, Apache Log4j2
+    "CVE-2022-26134": "collab",     # Confluence
+    "CVE-2023-20198": "network",    # Cisco IOS XE
+    "CVE-2023-34362": "enterprise", # MOVEit Transfer
+}

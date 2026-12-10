@@ -18,8 +18,9 @@ import psycopg
 import pytest
 
 from app.epss_history import scores_on
-from app.risk_index import BROAD_THRESHOLD, HALT_DAYS, attribution, report
-from oracle import expected_kev_levels, load_index_inputs
+from app.risk_index import (BROAD_THRESHOLD, HALT_DAYS, NOT_IN_KEV, attribution, contributions,
+                            prices_as_of, report)
+from oracle import EXPECTED_SECTORS, expected_kev_levels, load_index_inputs, load_kev_vendors
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("DATABASE_URL"), reason="DATABASE_URL is not set"
@@ -46,8 +47,13 @@ def levels(conn):
 
 
 @pytest.fixture(scope="module")
-def oracle_levels(conn):
-    return expected_kev_levels(*load_index_inputs(conn), halt_days=HALT_DAYS)
+def inputs(conn):
+    return load_index_inputs(conn)
+
+
+@pytest.fixture(scope="module")
+def oracle_levels(inputs):
+    return expected_kev_levels(*inputs, halt_days=HALT_DAYS)
 
 
 def kev_event_days(conn, kind):
@@ -130,7 +136,113 @@ def test_attribution_adds_up(conn, levels):
         att = attribution(conn, "kev", day)
         total = sum(c["contribution"] for c in att["contributions"])
         assert total == pytest.approx(att["move"], abs=1e-9), day
+        assert att["total"] == pytest.approx(att["move"], abs=1e-9), day
         assert sum(s["contribution"] for s in att["by_sector"]) == pytest.approx(att["move"], abs=1e-9)
+
+
+def index_levels(conn, index_id):
+    return dict(conn.execute("SELECT score_date, level FROM index_daily WHERE index_id = %s", (index_id,)).fetchall())
+
+
+def test_microsoft_index_matches_oracle(conn, inputs):
+    """The Magnificent One, with the oracle's own rule: vendor_project is Microsoft."""
+    days, kev_added, scores = inputs
+    vendors = load_kev_vendors(conn)
+    ms = {c: d for c, d in kev_added.items() if vendors[c][0] == "Microsoft"}
+    expected = expected_kev_levels(days, ms, scores, HALT_DAYS)
+    got = index_levels(conn, "microsoft")
+    assert sorted(got) == sorted(expected)
+    assert all(got[d] == pytest.approx(expected[d], rel=REL) for d in expected)
+
+
+@pytest.mark.parametrize("cve_id,sector", sorted(EXPECTED_SECTORS.items()))
+def test_sector_membership_spot_checks(conn, cve_id, sector):
+    rows = [i for (i,) in conn.execute(
+        "SELECT index_id FROM index_constituents WHERE cve_id = %s AND index_id LIKE 'sector-%%'", (cve_id,)
+    ).fetchall()]
+    assert rows == [f"sector-{sector}"]
+
+
+def test_sector_index_matches_oracle(conn, inputs):
+    """Edge & VPN: membership as stored (spot-checked above), levels recomputed by the oracle."""
+    days, kev_added, scores = inputs
+    basket = {c for (c,) in conn.execute(
+        "SELECT DISTINCT cve_id FROM index_constituents WHERE index_id = 'sector-edge-vpn'").fetchall()}
+    assert len(basket) > 100
+    expected = expected_kev_levels(days, {c: kev_added[c] for c in basket}, scores, HALT_DAYS)
+    got = index_levels(conn, "sector-edge-vpn")
+    assert sorted(got) == sorted(expected)
+    assert all(got[d] == pytest.approx(expected[d], rel=REL) for d in expected)
+
+
+# --- Attribution: contributions add up to the move ---------------------------------------
+
+
+def assert_adds_up(att):
+    assert att["move"] is not None and att["reason"] is None
+    assert att["total"] == pytest.approx(att["move"], abs=1e-9)
+    assert sum(s["contribution"] for s in att["by_sector"]) == pytest.approx(att["move"], abs=1e-9)
+
+
+def test_attribution_after_halt(conn):
+    att = attribution(conn, "kev", min(HALT_DAYS) + timedelta(days=6))  # 2026-12-01
+    assert att["prev_date"] == (min(HALT_DAYS) - timedelta(days=1)).isoformat()
+    assert_adds_up(att)
+
+
+def test_attribution_carried_member_returns(conn):
+    """Days where a KEV member had no score, and the day after (it returns): the price
+    used for the missing days must be its last score, as ingest uses."""
+    days = [d for (d,) in conn.execute(
+        "SELECT score_date FROM index_daily WHERE index_id = 'kev' AND carried > 0 ORDER BY 1").fetchall()]
+    if not days:
+        pytest.skip("no carried KEV member in this data")
+    nxt = conn.execute("SELECT min(score_date) FROM index_daily WHERE index_id = 'kev' AND score_date > %s",
+                       (days[-1],)).fetchone()[0]
+    for d in [days[0], nxt]:
+        assert_adds_up(attribution(conn, "kev", d))
+
+
+def test_attribution_broad_rebalance_day(conn):
+    day = conn.execute(
+        "SELECT max(event_date) FROM index_events WHERE index_id = 'broad' AND kind = 'rebalance'").fetchone()[0]
+    att = attribution(conn, "broad", day, limit=10)
+    assert_adds_up(att)
+    assert len(att["contributions"]) == min(10, att["contributors"])
+    assert NOT_IN_KEV in {s["sector"] for s in att["by_sector"]}
+
+
+def test_attribution_sector_addition_day(conn):
+    index_id, day = conn.execute(
+        """
+        SELECT e.index_id, e.event_date FROM index_events e
+        JOIN index_daily d ON d.index_id = e.index_id AND d.score_date = e.event_date
+        WHERE e.kind = 'addition' AND e.index_id LIKE 'sector-%%' AND d.score_date - d.prev_date = 1
+        ORDER BY e.event_date DESC LIMIT 1
+        """
+    ).fetchone()
+    assert_adds_up(attribution(conn, index_id, day))
+
+
+def test_carried_pricing_pure():
+    """A member missing on prev_date that comes back at a different score: priced at its
+    last score on prev_date (ingest's rule), so the contributions still sum to the move."""
+    from datetime import date
+    d1, d2, halt, d3 = date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 3), date(2026, 1, 4)
+    history = {d1: {"A": 0.10, "B": 0.20}, d2: {"B": 0.30}, halt: {"A": 0.99, "B": 0.99}, d3: {"A": 0.50, "B": 0.25}}
+    lookup = lambda d, ids: {c: e for c, e in history[d].items() if c in ids}
+    computed = [d1, d2, d3]  # the halt day is not computed
+    then = prices_as_of(d2, ["A", "B"], computed, lookup)
+    now = prices_as_of(d3, ["A", "B"], computed, lookup)
+    assert then == {"A": 0.10, "B": 0.30}  # A carried from d1; the halt day never used
+    # Ingest's levels: divisor 0.4 on d2 (level 1.0), then level(d3) = (0.50 + 0.25) / 0.4.
+    divisor = 0.4
+    move = (0.50 + 0.25) / divisor - (0.10 + 0.30) / divisor
+    top, by_sector, total, count = contributions([("A", 1), ("B", 1)], now, then, divisor,
+                                                 lambda c: "X" if c == "A" else "Y", limit=1)
+    assert total == pytest.approx(move)
+    assert sum(by_sector.values()) == pytest.approx(move)
+    assert [t[1] for t in top] == ["A"] and count == 2
 
 
 def test_broad_market_basket_at_rebalance(conn):

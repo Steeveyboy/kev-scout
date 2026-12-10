@@ -163,17 +163,16 @@ def index_report(day: date | None = None):
 
 @app.get("/api/index/attribution")
 def index_attribution(day: date, index: str = "kev", limit: int = Query(25, ge=1, le=1000)):
-    """Each constituent's contribution to an index's move on `day`, biggest first (the first
-    `limit`); all of them add up to the move, and by_sector has the sums per sector.
-    Reads two days of EPSS for the basket: fast for KEV-based indexes, a few seconds for broad."""
+    """Each constituent's contribution to an index's move on `day`: the `limit` biggest,
+    plus `total` (the sum over every member, equal to `move`) and by_sector (also summing
+    to `move`; Broad Market members outside KEV are "Not in KEV"). Well under a second
+    for KEV-based indexes; a few seconds for broad, which reads two days of ~150k scores."""
     if index not in risk_index.INDEXES:
         raise HTTPException(422, f"index must be one of: {', '.join(risk_index.INDEXES)}")
     with pool.connection(timeout=10) as conn:
-        body = risk_index.attribution(conn, index, day)
+        body = risk_index.attribution(conn, index, day, limit=limit)
     if body is None:
         raise HTTPException(404, f"{index} has no row for {day} (run make index)")
-    body["contributors"] = len(body["contributions"])
-    body["contributions"] = body["contributions"][:limit]
     return body
 
 

@@ -350,6 +350,8 @@ function drawNotes(kev) {
     `The halt covers ${fmtDate(OV.halt_days[0])} to ${fmtDate(OV.halt_days[OV.halt_days.length - 1])}; the first day after it is compared with the last day before it.`,
     "A KEV entry with no EPSS score on its date_added joins on the first day it gets one. A member that later has no score keeps its last score (rare: CVEs that FIRST stops scoring).",
     "KEV entries removed from the catalog are not tracked: the index uses today's KEV list.",
+    "The index is recomputed from the stored history on every run, so make thin (cutting old days to Mondays) revises past values: a level that was daily becomes weekly, and its value can change. Storing only changed scores (planned) removes thinning and ends this.",
+    "Since the June model change, EPSS re-scores many CVEs around the 24th of each month: expect big moves then (on 2026-09-24 and 2026-10-25 the KEV Blue Chip moved about 2.8% each way). That is the model's schedule, not a data error.",
     "Computed by make index (scripts/ingest.py --index) over every loaded day, not on page load.",
   ];
   document.getElementById("method-notes").replaceChildren(...notes.filter(Boolean).map((t) => el("li", { textContent: t })));
@@ -532,8 +534,11 @@ function drawChart(chartEl, width, HEIGHT, points, lines, f, marks) {
 // Every value the charts show, newest first: the tooltip is never the only way to read one.
 function drawTable(main) {
   const opt = (v, f) => (v == null ? "–" : f(v));
-  const cols = [["Date", (p) => p.score_date + (p.halted ? " (halt)" : p.split ? " (split)" : "")],
-    ["KEV Blue Chip", (p) => fmt2(p.kevLevel)], ["Broad Market", (p) => opt(p.broadLevel, fmt2)],
+  // Where history was thinned, a point's change covers a week, not a day: say so.
+  const span = (p) => (p.prev_date ? Math.round((toMs(p.score_date) - toMs(p.prev_date)) / 864e5) : 0);
+  const cols = [["Date", (p) => p.score_date + (p.halted ? " (halt)" : p.split ? " (split)" : span(p) > 1 ? ` (week to ${p.score_date.slice(5)})` : "")],
+    ["KEV Blue Chip", (p) => fmt2(p.kevLevel)],
+    ["Change", (p) => (p.prev_date && !p.halted ? `${signedPct(pctChange(p.kevLevel, main.find((q) => q.score_date === p.prev_date).kevLevel))}${span(p) > 1 ? " /wk" : ""}` : "–")], ["Broad Market", (p) => opt(p.broadLevel, fmt2)],
     ["Members", (p) => fmt.format(p.constituents)], ["Adv.", (p) => opt(p.advancers, fmt.format)],
     ["Dec.", (p) => opt(p.decliners, fmt.format)], ["Unch.", (p) => opt(p.unchanged, fmt.format)],
     ["Fear gauge", (p) => opt(p.fear, (v) => v.toFixed(2))], ["Microsoft share", (p) => opt(p.mag, (v) => `${v.toFixed(1)}%`)],
