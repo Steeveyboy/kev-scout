@@ -94,3 +94,15 @@ def test_moved_helpers_still_work():
 
 def test_date_ranges_are_not_checked():
     assert numbers_in("the halt (Nov 25-30) and November 25 to 30, 2026") == []
+
+
+def test_numbers_in_names_are_not_claims():
+    facts = [{"cve_id": "CVE-2023-25914", "product": "AK-SM 800A Series"},
+             {"cve_id": "CVE-2026-15409", "product": "SMA1000 Appliances"},
+             {"cve_id": "CVE-2026-10001", "product": "Windows 10", "date_added": "2026-11-25"}]
+    assert check_grounding("- CVE-2023-25914 (Danfoss AK-SM 800A Series)", facts)["ok"]
+    assert check_grounding("- CVE-2023-25914 (Danfoss AK-SM 800 Series)", facts)["ok"]   # 800 is in its product name
+    assert check_grounding("- CVE-2026-15409 (SonicWall SMA1000)", facts)["ok"]
+    assert check_grounding("- CVE-2026-10001 (Windows 10)", facts)["ok"]
+    # A date inside the facts' text does not ground a number in the note.
+    assert not check_grounding("- CVE-2026-10001 rose 25%", facts)["ok"]

@@ -2,7 +2,7 @@
 
 A daily "stock market" for vulnerability risk: a headline index, sector sub-indexes, a severity indicator by device type, and a somewhat satirical market report. It is built on the EPSS trends page (`/epss`) and the per-day aggregates ingest already computes. Every market term on the page has a "what this really means" note, so the satire also teaches how EPSS, CVSS, KEV and CPE work.
 
-Status: build-order steps 1–3 done (v1 price-weighted, sectors, Broad Market, breadth, fear gauge, templated report): `/index`, computed by `make index`. Steps 4–7 not started. Feature #20 in `.github/feature-ideas.md`. What was built and the decisions taken are under [As built (steps 1–3)](#as-built-steps-13).
+Status: build-order steps 1–3 done (v1 price-weighted, sectors, Broad Market, breadth, fear gauge, templated report): `/index`, computed by `make index`. Step 6 (the LLM-written report, feature #22) done for the KEV Blue Chip: see [As built (step 6)](#as-built-step-6-the-analyst). Steps 4, 5 and 7 not started. Feature #20 in `.github/feature-ideas.md`. What was built and the decisions taken are under [As built (steps 1–3)](#as-built-steps-13).
 
 **Goals**
 
@@ -198,6 +198,14 @@ The per-day index query drives primary-key lookups on `epss_history (score_date,
 - **Monthly re-scoring.** Since the June model change, EPSS re-scores many CVEs around the 24th: the 2026-09-24 (−2.77%) and 2026-10-25 (+2.77%) KEV moves are that, not a feed glitch (whole-feed mean flat). Not a halt; noted on the page.
 - **Attribution pricing.** A member with no score on a day is priced at its latest earlier score on a computed, unhalted day (`prices_as_of`), exactly as ingest prices it, so contributions sum to the move even when a carried member returns at a different score. by_sector puts Broad Market members outside KEV in "Not in KEV", so it sums to the move for every index.
 - **Decisions.** Quarterly rebalance (first computed day of each calendar quarter); Broad Market threshold 1%; no short-interest metaphor. A KEV entry joins at the close of the first computed day on or after `date_added` on which EPSS scores it. A member with no score on a day keeps its last score (`carried`; in the 2026 data 3 KEV member-days and 245 Broad Market member-days; attribution prices them the same way). The halt days are a static list (`HALT_DAYS`); the first day after is compared with the last day before. Removals from KEV are not tracked (the index uses today's KEV list). Satire stays in headlines and tiles; the "What this really means" notes are plain.
+
+## As built (step 6): the analyst
+
+- **What.** On picked days an LLM agent writes an "Analyst note" beside the templated report. Picked: |move| > 2σ of the previous 30 computed days' moves (at least 10 of them; split and halted days left out), or an event (split, first day after a halt, 10+ IPOs, rebalance). On the 2026 KEV Blue Chip that is 15 of 125 days (`scripts/index_report.py --dry-run`).
+- **Code.** `app/analyst.py` (prompt, tool list, one revision), `app/index_tools.py` (`index_attribution` wraps `attribution()` and adds the percent move, previous level and each CVE's EPSS change, so the model never computes; `index_events`, `kev_added`, `get_cve`), `app/check.py` (grounding check), `scripts/index_report.py` (picks days, stores `index_reports`; it calls the model, so it is not in `ingest.py`, which only has the table's DDL).
+- **Storage.** `index_reports (index_id, score_date)`: `text`, `reasons`, `facts` (what the analyst was given plus every tool result), `tool_calls`, `model`, `check_result` (named so because `check` is an SQL keyword; includes `status`), `revised`, `created_at`.
+- **Check.** Every CVE ID and number in the note must be in the facts; a number on a line with one CVE must be one of that CVE's values (or a day-level value). Fails → one rewrite with the problems and the facts; fails again → stored with the failed items marked `[unverified]`, badge "unverified".
+- **Two "leading sectors".** The templated report's "Best sector" is the sector *index* with the biggest percent change; the analyst's leading sector is the sector that *contributed* most points to the KEV Blue Chip's move. On 2026-12-01 they differ (Edge & VPN +4.24% vs Enterprise apps, 0.76 of 2.31 points). Both are right; the analyst's prompt asks for the contributing one (first in `by_sector`).
 
 ## Methodology pitfalls (the educational content)
 

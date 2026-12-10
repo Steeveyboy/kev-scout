@@ -156,6 +156,24 @@ SELECT * FROM index_events WHERE index_id = 'kev' AND kind <> 'addition' ORDER B
 
 `tests/test_index.py` checks the KEV Blue Chip against `tests/oracle.py` (normal, split and addition days, the halt, attribution sums). The idempotence test runs `--index` twice, so it is opt-in: `RUN_SLOW=1 uv run --env-file .env pytest tests/test_index.py`.
 
+#### Analyst notes ("Why did the index move?", feature #22)
+
+On days the KEV Blue Chip moves more than usual (more than 2 standard deviations of the previous 30 computed days' moves) or has an event (split, first day after a halt, 10 or more IPOs, rebalance), an LLM agent (`app/analyst.py`) explains the move from deterministic tools (`app/index_tools.py`) and the note is checked in code (`app/check.py`: every CVE ID and number must be in the tool results). It calls the chat model, so it is a separate script, not part of `ingest.py`; run it after `make index`:
+
+```bash
+uv run --env-file .env scripts/index_report.py --dry-run                 # which days, and why; no model calls
+uv run --env-file .env scripts/index_report.py --since 2026-11-01        # write notes for the picked days since then
+uv run --env-file .env scripts/index_report.py --day 2026-06-15 --day 2026-12-01   # specific days, picked or not
+uv run --env-file .env scripts/index_report.py --limit 5                 # the 5 most recent picked days
+uv run --env-file .env python -m app.analyst 2026-12-01                  # one note, printed, not stored
+```
+
+Notes go to `index_reports` (one row per index and day; re-running a day replaces it). `/index` shows the note under the templated report as "Analyst note" with a badge: **checked** (the first draft passed), **revised** (it failed, was rewritten once, and passed) or **unverified** (the rewrite failed too; failed items are marked `[unverified]` in the text). `/api/index/report?day=...` returns it as `analyst` (null when there is none), and `/index?day=YYYY-MM-DD` opens that day.
+
+```sql
+SELECT score_date, check_result->>'status', revised, model, reasons FROM index_reports ORDER BY score_date;
+```
+
 ### Tests and evals
 
 Two kinds of check, both against the local database:
@@ -167,7 +185,12 @@ make verify REPEATS=1              # quicker pass
 
 uv run --env-file .env python -m evals.run --case patch-first-top5 --repeats 5   # one case
 uv run python -m evals.report evals/results/<file>.json                           # redraw an old run's report
+
+uv run --env-file .env python -m evals.run_analyst                 # index analyst evals (#22), once per case
+uv run --env-file .env python -m evals.run_analyst --repeats 3 --case split-2026-06-15
 ```
+
+The **analyst suite** (`evals/analyst_cases.jsonl`, `evals/analyst_graders.py`) runs the index analyst on chosen 2026 days and scores each note: `top3_cves` and `leading_sector` (expected from `index_attribution`), `grounded_numbers` (the app's grounding check passed), `first_draft_grounded` (no revision needed), the trap days (`split_day`: says split / model change, not rally or crash; `halt_day`: says halt / data issue, not crash; `addition_day`: says the divisor absorbed the IPOs) and `no_false_events` (does not blame a split, halt, monthly re-scoring or multi-day span the day does not have). It needs `make index`; results go to `evals/results/<time>-analyst-<model>.json` (no HTML report yet). `tests/test_check.py` (planted errors) and `tests/test_analyst_graders.py` need neither database nor model.
 
 | | `make test` | `make verify` |
 | --- | --- | --- |

@@ -118,7 +118,8 @@ def index_events(conn, date, index="kev"):
         "resumed_after_halt": bool(skipped) and not row["halted"],
         "halt_days_skipped": skipped,
         "weekly_point": bool(gap and gap > 1 and not skipped),
-        "monthly_rescoring_window": bool(first_split and day > first_split and day.day in RESCORING_DAYS),
+        "monthly_rescoring_window": bool(first_split and day > first_split and day.day in RESCORING_DAYS
+                                         and not row["halted"]),
         "events": events,
         "meaning": {
             "split": "the EPSS model changed: every score moved at once, the divisor was reset and the level held. Not a rally or a crash.",

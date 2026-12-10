@@ -209,6 +209,8 @@ def analyze(conn, day, index="kev"):
     facts = {"given": brief, "tool_results": [c["result"] for c in first["tool_calls"]]}
     calls = [{"tool": c["tool"], "arguments": c["arguments"], "pass": 1} for c in first["tool_calls"]]
     text = first["answer"].strip()
+    if text.startswith("Stopped:"):  # the step budget ran out: no note, so it cannot pass
+        text = ""
     check = check_grounding(text, facts) if text else {"ok": False, "unknown_cves": [], "mismatched": [],
                                                         "unpaired": [], "numbers_checked": 0, "empty": True}
     revised = False

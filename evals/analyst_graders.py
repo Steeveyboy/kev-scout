@@ -26,6 +26,11 @@ MARKET_WORDS = re.compile(r"\b(?:rall(?:y|ied|ies)|crash(?:ed|es)?|plung(?:e|ed)
 SPLIT_WORDS = re.compile(r"\bsplit\b|model (?:change|changed|update|version)|new (?:EPSS )?model", re.IGNORECASE)
 HALT_WORDS = re.compile(r"\bhalt(?:ed)?\b|data (?:issue|problem|anomaly|glitch)|feed (?:anomaly|issue|problem|glitch)|anomal",
                         re.IGNORECASE)
+RESCORING_WORDS = re.compile(r"monthly re-?scor|re-?scoring (?:window|cycle|schedule)|around the 24th", re.IGNORECASE)
+# A denied mention ("no model split or feed halt occurred", "not a crash or model change"):
+# the rest of the clause after a negation is dropped before looking for event words.
+DENIAL_CLAUSE = re.compile(r"\b(?:not|no|nor|never|without|n't)\b[^.;:\n]{0,60}", re.IGNORECASE)
+MULTI_DAY_WORDS = re.compile(r"weekly point|week of change|a week\b|seven days|7 days|several days", re.IGNORECASE)
 DIVISOR_ABSORBED = re.compile(r"divisor[^.\n]*absorb|absorb[^.\n]*divisor", re.IGNORECASE)
 
 
@@ -39,6 +44,8 @@ def reference(conn, case):
             "move_pct": att.get("move_pct"), "reason": att.get("reason"),
             "split": events.get("split"), "halted": events.get("halted"),
             "resumed_after_halt": events.get("resumed_after_halt"),
+            "rescoring": events.get("monthly_rescoring_window"),
+            "multi_day": (events.get("interval_days") or 0) > 1,
             "ipos": sum(e.get("count", 0) for e in events.get("events", []) if e["kind"] == "addition")}
 
 
@@ -94,11 +101,26 @@ def addition_day(outputs, ref):
     return 1.0 if DIVISOR_ABSORBED.search(outputs["text"] or "") else 0.0
 
 
+def no_false_events(outputs, ref):
+    """0 if the note blames an event the day does not have: a split, a halt, the monthly
+    re-scoring, or a multi-day span. Denials ("no split occurred") are dropped first, up
+    to the end of their clause; read the note when this disagrees."""
+    text = DENIAL_CLAUSE.sub(" ", outputs["text"] or "")
+    wrong = [
+        not ref["split"] and SPLIT_WORDS.search(text),
+        not (ref["halted"] or ref["resumed_after_halt"]) and HALT_WORDS.search(text),
+        not ref["rescoring"] and RESCORING_WORDS.search(text),
+        not ref["multi_day"] and MULTI_DAY_WORDS.search(text),
+    ]
+    return 0.0 if any(wrong) else 1.0
+
+
 def correct(outputs, ref):
     """1 only if every check that applies scored 1 (first_draft_grounded excluded: it is a cost, not an error)."""
-    checks = [top3_cves, leading_sector, grounded_numbers, split_day, halt_day, addition_day]
+    checks = [top3_cves, leading_sector, grounded_numbers, split_day, halt_day, addition_day, no_false_events]
     scores = [c(outputs, ref) for c in checks]
     return 1.0 if all(s == 1.0 for s in scores if s is not None) else 0.0
 
 
-GRADERS = [correct, top3_cves, leading_sector, grounded_numbers, first_draft_grounded, split_day, halt_day, addition_day]
+GRADERS = [correct, top3_cves, leading_sector, grounded_numbers, first_draft_grounded, split_day, halt_day,
+           addition_day, no_false_events]

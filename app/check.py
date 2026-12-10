@@ -52,7 +52,8 @@ NOT_NUMBERS = [
 ]
 # A number as written: 1,234.5  -2.77%  +0.31  .31  (signs are ignored when matching:
 # "fell 2.77%" and a move of -2.77 are the same claim).
-NUMBER_RE = re.compile(r"(?<![\w.])[-+−]?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(\s*%)?")
+# A number glued to letters ("800A", "SMA1000") is part of a name, not a quantity.
+NUMBER_RE = re.compile(r"(?<![\w.])[-+−]?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(\s*%)?(?!\w)")
 SMALL_COUNT = 10  # bare whole numbers up to this ("top 3", "2 sectors") are prose, not checked
 
 
@@ -76,11 +77,14 @@ def numbers_in(line):
 
 
 def _numbers(obj):
-    """Every number anywhere in a JSON-like value (bools are not numbers)."""
+    """Every number anywhere in a JSON-like value (bools are not numbers), including
+    numbers written inside its strings."""
     if isinstance(obj, bool) or obj is None:
         return []
     if isinstance(obj, (int, float)):
         return [float(obj)] if math.isfinite(obj) else []
+    if isinstance(obj, str):
+        return [float(m.group(1).replace(",", "")) for m in re.finditer(r"(?<![\w.])(\d+(?:,\d{3})*(?:\.\d+)?)", _blank(obj))]
     if isinstance(obj, dict):
         return [n for v in obj.values() for n in _numbers(v)]
     if isinstance(obj, (list, tuple)):
@@ -90,10 +94,15 @@ def _numbers(obj):
 
 def fact_index(facts):
     """From any JSON-like facts: (all CVE IDs, {cve_id: numbers in a dict about it},
-    every number). A dict "about" a CVE is one with a cve_id key."""
+    every number). A dict "about" a CVE is one with a cve_id key. Numbers written
+    inside the facts' text ("Windows 10", "AK-SM 800 Series") count as numbers of
+    their dict too, so quoting a product name is not a claim to check; dates, CVE IDs
+    and versions in that text do not count."""
     per_cve = {}
 
     def walk(obj):
+        if isinstance(obj, str):
+            return
         if isinstance(obj, dict):
             cve = obj.get("cve_id")
             if isinstance(cve, str):

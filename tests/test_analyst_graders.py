@@ -30,3 +30,16 @@ def test_addition_needs_the_divisor():
     assert addition_day(out("16 IPOs; the divisor absorbed them."), IPO) == 1.0
     assert addition_day(out("Absorbed by the divisor, the listings did not move it."), IPO) == 1.0
     assert addition_day(out("16 IPOs pushed the index up."), IPO) == 0.0
+
+
+def test_no_false_events():
+    from evals.analyst_graders import no_false_events
+    quiet = {"split": False, "halted": False, "resumed_after_halt": False, "rescoring": False, "multi_day": False}
+    assert no_false_events(out("Linux led the move; the divisor absorbed 2 IPOs."), quiet) == 1.0
+    assert no_false_events(out("This reflects EPSS re-scoring around the 24th."), quiet) == 0.0
+    assert no_false_events(out("A weekly point: a week of change."), quiet) == 0.0
+    assert no_false_events(out("The re-scoring window again."), quiet | {"rescoring": True}) == 1.0
+    assert no_false_events(out("No model split or feed halt occurred; a normal week."), quiet | {"multi_day": True}) == 1.0
+    assert no_false_events(out("The decline is not a crash or model change."), quiet) == 1.0
+    assert no_false_events(out("Scores were re-scored over the week."), quiet | {"multi_day": True}) == 1.0
+    assert no_false_events(out("No model split, feed halt, or monthly re-scoring occurred."), quiet) == 1.0

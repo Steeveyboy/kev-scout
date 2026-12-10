@@ -17,6 +17,11 @@ I do the hands-on work myself, to learn it. Act as a guide.
 | --- | --- |
 | `app/agent.py` | The agent loop: model ↔ tools until a plain-text answer |
 | `app/tools.py` | The four tools: `prioritize`, `filter_kev`, `epss_score`, `search_docs` |
+| `app/index_tools.py` | The index analyst's tools: `index_attribution`, `index_events`, `kev_added`, `get_cve` (not in `/ask`) |
+| `app/analyst.py` | "Why did the index move?" analyst (#22): own prompt and tools on the same agent loop |
+| `app/check.py` | Grounding check: CVE IDs and numbers in a text vs the facts; `cves_in`, `probabilities_in` |
+| `app/risk_index.py` | Cyber risk index (#20): sector map, read side, attribution, templated report |
+| `scripts/index_report.py` | Picks big-move and event days, runs the analyst, stores `index_reports` (calls the LLM) |
 | `app/main.py` | FastAPI routes: `/ask`, `/ask/stream`, pages, `/api/*`, `/healthz`, `/readyz` |
 | `app/dashboard.py` | Plain SQL behind the dashboard, `/cve/<id>` and `/epss` pages |
 | `app/static/` | The HTML pages |
@@ -24,7 +29,7 @@ I do the hands-on work myself, to learn it. Act as a guide.
 | `scripts/ingest.py` | Loads snapshots into Postgres; holds the schema |
 | `scripts/embed.py` | Embeds KEV and ATT&CK text into `documents` |
 | `tests/oracle.py` | Independent plain-Python answer the tools are tested against |
-| `evals/` | Agent evals: `cases.jsonl` (questions), `graders.py`, `run.py`, `report.py` |
+| `evals/` | Agent evals: `cases.jsonl` (questions), `graders.py`, `run.py`, `report.py`; analyst evals: `analyst_cases.jsonl`, `analyst_graders.py`, `run_analyst.py` |
 | `charts/kev-scout/` | Helm chart; `values-dev.yaml` (minikube), `values-gke.yaml` (GKE) |
 | `compose.yaml` | Whole stack under Docker Compose |
 | `analysis/` | EPSS research notebooks; separate uv group (`uv run --group analysis`) |
@@ -40,7 +45,7 @@ The tests are integration tests, not unit tests. They need a `.env`, the `pgv` P
 ## Rules
 
 - **Ingest and embed:** `ingest.py` never touches the network; `embed.py` talks only to `EMBED_API_ENDPOINT`. Schema changes must be safe to re-run (`IF NOT EXISTS`), because there is no migration tool. Full rules: [.github/ingestion-plan.md](.github/ingestion-plan.md#rules-for-changing-ingest-and-embed).
-- **Oracle:** `tests/oracle.py` is the independent answer for `filter_kev` and `prioritize`. Never edit it to make a tool test pass. If a tool's behaviour changes on purpose, say so, change both, and check `evals/cases.jsonl`, whose expected answers come from the tools.
+- **Oracle:** `tests/oracle.py` is the independent answer for `filter_kev` and `prioritize` (and the risk index and the analyst's `index_events` and `kev_added`). Never edit it to make a tool test pass. If a tool's behaviour changes on purpose, say so, change both, and check `evals/cases.jsonl`, whose expected answers come from the tools.
 
 ## Coding rules
 
