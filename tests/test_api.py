@@ -201,3 +201,29 @@ def test_epss_trends_movers_match_raw_rows(client, db):
 @pytest.mark.parametrize("days", [0, 2, 365])  # only the stored windows: 1, 7, 30
 def test_epss_trends_rejects_bad_days(client, days):
     assert client.get(f"/api/epss/trends?days={days}").status_code == 422
+
+
+# --- Risk index page: /index and /api/index/* (needs make index) ----------------------
+
+
+def test_index_page_served(client):
+    response = client.get("/index")
+    assert response.status_code == 200
+    assert "/api/index/overview" in response.text
+    assert "Not security advice" in response.text
+
+
+def test_index_overview(client):
+    body = client.get("/api/index/overview").json()
+    if not body["series"]:
+        pytest.skip("index_daily is empty: run make index")
+    assert body["series"]["kev"][0]["level"] == 100.0
+    assert {i["index_id"] for i in body["indexes"]} >= {"kev", "broad", "microsoft", "sector-other"}
+
+
+def test_index_report_and_errors(client):
+    if not client.get("/api/index/overview").json()["series"]:
+        pytest.skip("index_daily is empty: run make index")
+    assert client.get("/api/index/report").json()["disclaimer"] == "Not security advice."
+    assert client.get("/api/index/report?day=1999-01-01").status_code == 404
+    assert client.get("/api/index/attribution?day=2026-12-01&index=nope").status_code == 422

@@ -54,3 +54,60 @@ def expected_priority(rows, limit, **filters):
         )
     )
     return len(hits), hits[:limit]
+
+
+# --- Risk index (feature #20) -----------------------------------------------------------
+# The KEV Blue Chip recomputed without ingest.py's code or its tables. ingest keeps a
+# divisor (level = sum / divisor, divisor reset on events); this chain-links instead:
+# each day's level is the previous level times how much the basket held since the
+# previous day grew, which is the same index if the divisor logic is right.
+
+
+def load_index_inputs(conn):
+    """Raw inputs only: the unthinned loaded days, KEV date_added, and every KEV CVE's
+    EPSS on each of those days (read through app/epss_history.py like everything else)."""
+    from app.epss_history import loaded_days, scores_on
+
+    days = [(d["score_date"], d["model_version"]) for d in loaded_days(conn) if not d["thinned"]]
+    kev_added = dict(conn.execute("SELECT cve_id, date_added FROM kev").fetchall())
+    ids = sorted(kev_added)
+    scores = {}
+    for d, _ in days:
+        as_of, s = scores_on(conn, d, ids)
+        if as_of == d:
+            scores[d] = {c: e for c, (e, _) in s.items()}
+    return days, kev_added, scores
+
+
+def expected_kev_levels(days, kev_added, scores, halt_days):
+    """{date: level} for the KEV Blue Chip, price-weighted, 100 on the first day with scores.
+
+    - A KEV entry joins at the close of the first day on or after its date_added that
+      scores it, so it only counts from the next day's change.
+    - On a model change (split) the level is held.
+    - On a halt day the last level is carried; the next day is compared with the last
+      day before the halt.
+    - A member with no score that day keeps its last score.
+    """
+    levels, basket, last = {}, set(), {}
+    level = prev_model = None
+    for d, model in days:
+        if d in halt_days:
+            if level is not None:
+                levels[d] = level
+            continue
+        if d not in scores:
+            continue
+        s = scores[d]
+        today = {c: s.get(c, last.get(c)) for c in basket}
+        if level is None:
+            level = 100.0
+        elif model == prev_model:
+            level = level * sum(today.values()) / sum(last[c] for c in basket)
+        # else: split, level held
+        levels[d] = level
+        basket |= {c for c, added in kev_added.items() if added <= d and c in s}
+        for c in basket:
+            last[c] = s.get(c, last.get(c))
+        prev_model = model
+    return levels

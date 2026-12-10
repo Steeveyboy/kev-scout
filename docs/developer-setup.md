@@ -137,6 +137,25 @@ FROM epss_history_days GROUP BY 1 ORDER BY 4;
 
 With Docker Compose, fetch on the host, then `docker compose run --rm ingest python scripts/ingest.py --epss-backfill`. Compose mounts `data/raw` read-only, so `--delete-loaded` keeps the files there; delete them on the host. On Kubernetes the daily CronJob appends history on its own, but the backfill is not wired into the chart yet, and the Postgres volume (`postgres-statefulset.yaml`, `storage: 1Gi`) needs to grow first.
 
+### Cyber risk index (`/index`)
+
+The risk index page (feature #20, `.github/risk-index-plan.md`) reads three tables that a separate step computes from the loaded EPSS history and KEV. Run it daily after the ingest (and after a backfill or thinning); it recomputes every index over every loaded day and replaces the tables in one transaction (about 3 minutes for a year, most of it reading the Broad Market's ~150k CVEs per day):
+
+```bash
+make index         # or: uv run --env-file .env scripts/ingest.py --index
+```
+
+Then open http://localhost:8000/index. The JSON behind it: `/api/index/overview` (every series, events, sizes), `/api/index/report?day=YYYY-MM-DD` (the templated market report, default the latest day) and `/api/index/attribution?day=YYYY-MM-DD&index=kev` (each constituent's contribution to that day's move; they add up to the move).
+
+Only unthinned days are computed, so where history was thinned to Mondays the index is weekly. Check it with:
+
+```sql
+SELECT index_id, count(*), min(level), max(level) FROM index_daily GROUP BY 1 ORDER BY 1;
+SELECT * FROM index_events WHERE index_id = 'kev' AND kind <> 'addition' ORDER BY event_date;
+```
+
+`tests/test_index.py` checks the KEV Blue Chip against `tests/oracle.py` (normal, split and addition days, the halt, attribution sums). The idempotence test runs `--index` twice, so it is opt-in: `RUN_SLOW=1 uv run --env-file .env pytest tests/test_index.py`.
+
 ### Tests and evals
 
 Two kinds of check, both against the local database:

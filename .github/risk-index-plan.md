@@ -2,7 +2,7 @@
 
 A daily "stock market" for vulnerability risk: a headline index, sector sub-indexes, a severity indicator by device type, and a somewhat satirical market report. It is built on the EPSS trends page (`/epss`) and the per-day aggregates ingest already computes. Every market term on the page has a "what this really means" note, so the satire also teaches how EPSS, CVSS, KEV and CPE work.
 
-Status: plan, not started. Feature #20 in `.github/feature-ideas.md`.
+Status: build-order steps 1–3 done (v1 price-weighted, sectors, Broad Market, breadth, fear gauge, templated report): `/index`, computed by `make index`. Steps 4–7 not started. Feature #20 in `.github/feature-ideas.md`. What was built and the decisions taken are under [As built (steps 1–3)](#as-built-steps-13).
 
 **Goals**
 
@@ -184,6 +184,17 @@ Computed at ingest like `epss_history_stats`, never on page load:
 `device_type` and `sector` come from the static dicts when the rows are computed; they are not stored per CVE.
 
 The per-day index query drives primary-key lookups on `epss_history (score_date, cve_id)` from the constituent list, as the CVE detail page does. Never filter `epss_history` by `cve_id` alone: that reads the whole table.
+
+## As built (steps 1–3)
+
+- **Code.** `scripts/ingest.py --index` (`make index`) computes; `app/risk_index.py` holds the index list, the sector map (`SECTOR_BY_PRODUCT` rules first, then `SECTOR_BY_VENDOR`), `HALT_DAYS`, and the read side (`overview`, `report`, `attribution`). The page is `app/static/risk-index.html` (`/index`; `index.html` is the Ask page).
+- **Indexes.** `kev` (KEV Blue Chip), `broad` (Broad Market), `microsoft` (Magnificent One), and `sector-<slug>` for edge-vpn, os, browsers, collab, virt, network, enterprise, other. All v1 price-weighted, base 100 on the first loaded day that has scores (2026-01-05 here: 2026-01-01 was thinned).
+- **Days.** Only loaded, unthinned days are computed, so the series is weekly (Mondays) where history was thinned and daily after. Each `index_daily` row records `prev_date`, the point its move is measured from.
+- **Recompute, not append.** Every run recomputes all days from scratch and replaces the three tables in one transaction (about 3 minutes for a year). Simple and idempotent; append-only can come later if it gets slow.
+- **Storage, as built** (columns beyond the plan's table): `index_constituents.effective_to` is exclusive (the day it left); `index_daily` adds `prev_date`, `price_sum` (Σ epss at the close; for `kev` the expected number of KEV CVEs exploited in 30 days), `carried`, `split`; `index_events` adds `cves` (the new members of an addition) and kind `base`; there is one `halt` event per halted day per index.
+- **Divisor rule.** On day d: `level = Σ_{members at prev close} epss(d) / divisor(prev)`; on a split the level is held instead. Then members join or leave at d's close and, if the basket changed or it was a split, `divisor = Σ_{members now} epss(d) / level`.
+- **Attribution (for #22).** `contribution_i = weight_i × (epss_i(d) − epss_i(prev_date)) / divisor(prev_date)` over the members at the end of `prev_date`; they add up exactly to `level(d) − level(prev_date)`. `attribution(conn, index_id, day)` returns them by CVE and by sector; tested in `tests/test_index.py`.
+- **Decisions.** Quarterly rebalance (first computed day of each calendar quarter); Broad Market threshold 1%; no short-interest metaphor. A KEV entry joins at the close of the first computed day on or after `date_added` on which EPSS scores it. A member with no score on a day keeps its last score (`carried`; in the 2026 data 3 KEV member-days and 245 Broad Market member-days; attribution treats a carried member as unchanged that day). The halt days are a static list (`HALT_DAYS`); the first day after is compared with the last day before. Removals from KEV are not tracked (the index uses today's KEV list). Satire stays in headlines and tiles; the "What this really means" notes are plain.
 
 ## Methodology pitfalls (the educational content)
 

@@ -86,6 +86,8 @@ Items marked **Done** are kept so the numbering stays stable.
 ## Risk index
 
 20. **Cyber risk index.** A daily "market index" for vulnerability risk, with sectors, breadth, a fear gauge and a satirical market report, built on `epss_history_stats`. Plan in `.github/risk-index-plan.md`.
+    - **Done (plan steps 1–3, v1 price-weighted):** `/index` (`app/static/risk-index.html`), `/api/index/overview`, `/api/index/report`, `/api/index/attribution`. Computed by `make index` (`scripts/ingest.py --index`) into `index_constituents`, `index_daily`, `index_events`; read side, sector map and report template in `app/risk_index.py`. KEV Blue Chip, Broad Market (EPSS ≥ 1%, quarterly rebalance), Magnificent One (Microsoft), eight sector indexes, breadth, fear gauge, templated daily report. Checked against `tests/oracle.py` in `tests/test_index.py`.
+    - **Next:** plan step 4 (NVD → v2 cap-weighted). #22 can use `attribution()` as its `index_attribution` tool.
 
 ## Agentic
 
