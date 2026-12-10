@@ -66,3 +66,134 @@ def diff_kev(old_catalog, new_catalog):
     old = {v["cveID"] for v in old_catalog["vulnerabilities"]}
     new = {v["cveID"] for v in new_catalog["vulnerabilities"]}
     return sorted(new - old), sorted(old - new)
+
+
+# --- Risk index (feature #20) -----------------------------------------------------------
+# The KEV Blue Chip recomputed without ingest.py's code or its tables. ingest keeps a
+# divisor (level = sum / divisor, divisor reset on events); this chain-links instead:
+# each day's level is the previous level times how much the basket held since the
+# previous day grew, which is the same index if the divisor logic is right.
+
+
+def load_index_inputs(conn):
+    """Raw inputs only: the unthinned loaded days, KEV date_added, and every KEV CVE's
+    EPSS on each of those days (read through app/epss_history.py like everything else)."""
+    from app.epss_history import loaded_days, scores_on
+
+    days = [(d["score_date"], d["model_version"]) for d in loaded_days(conn) if not d["thinned"]]
+    kev_added = dict(conn.execute("SELECT cve_id, date_added FROM kev").fetchall())
+    ids = sorted(kev_added)
+    scores = {}
+    for d, _ in days:
+        as_of, s = scores_on(conn, d, ids)
+        if as_of == d:
+            scores[d] = {c: e for c, (e, _) in s.items()}
+    return days, kev_added, scores
+
+
+def expected_kev_levels(days, kev_added, scores, halt_days):
+    """{date: level} for the KEV Blue Chip, price-weighted, 100 on the first day with scores.
+
+    - A KEV entry joins at the close of the first day on or after its date_added that
+      scores it, so it only counts from the next day's change.
+    - On a model change (split) the level is held.
+    - On a halt day the last level is carried; the next day is compared with the last
+      day before the halt.
+    - A member with no score that day keeps its last score.
+    """
+    levels, basket, last = {}, set(), {}
+    level = prev_model = None
+    for d, model in days:
+        if d in halt_days:
+            if level is not None:
+                levels[d] = level
+            continue
+        if d not in scores:
+            continue
+        s = scores[d]
+        today = {c: s.get(c, last.get(c)) for c in basket}
+        if level is None:
+            level = 100.0
+        elif model == prev_model:
+            level = level * sum(today.values()) / sum(last[c] for c in basket)
+        # else: split, level held
+        levels[d] = level
+        basket |= {c for c, added in kev_added.items() if added <= d and c in s}
+        for c in basket:
+            last[c] = s.get(c, last.get(c))
+        prev_model = model
+    return levels
+
+
+def load_kev_vendors(conn):
+    """{cve_id: (vendor_project, product)} for every KEV entry, for sub-index baskets."""
+    return {c: (v, p) for c, v, p in conn.execute("SELECT cve_id, vendor_project, product FROM kev").fetchall()}
+
+
+# Sector spot checks, written by hand from what each product is (not from
+# app/risk_index.py): famous KEV entries and the sector they must land in.
+EXPECTED_SECTORS = {
+    "CVE-2014-6271": "os",          # Shellshock, GNU Bash
+    "CVE-2017-0144": "os",          # EternalBlue, Windows SMBv1
+    "CVE-2018-13379": "edge-vpn",   # Fortinet FortiOS SSL VPN
+    "CVE-2019-11510": "edge-vpn",   # Pulse Connect Secure
+    "CVE-2021-21972": "virt",       # VMware vCenter
+    "CVE-2021-30551": "browsers",   # Chromium V8
+    "CVE-2021-34473": "collab",     # ProxyShell, Exchange Server
+    "CVE-2021-44228": "enterprise", # Log4Shell, Apache Log4j2
+    "CVE-2022-26134": "collab",     # Confluence
+    "CVE-2023-20198": "network",    # Cisco IOS XE
+    "CVE-2023-34362": "enterprise", # MOVEit Transfer
+}
+
+
+# --- Index analyst tools (feature #22) ---------------------------------------------------
+
+
+def expected_kev_added(rows, day, since=None):
+    """KEV entries added on `day`, or after `since` up to `day`, from load_rows(), sorted
+    like kev_added (date added, then CVE ID)."""
+    from datetime import timedelta
+
+    start = since or day - timedelta(days=1)
+    hits = [r for r in rows if start < r["date_added"] <= day]
+    return sorted(hits, key=lambda r: (r["date_added"], r["cve_id"]))
+
+
+def expected_kev_events(days, kev_added, scores, halt_days):
+    """{date: {"halted", "split", "additions"}} for the KEV Blue Chip, from the raw
+    inputs of load_index_inputs(), walking the days the way expected_kev_levels does:
+
+    - halted: the day is in halt_days.
+    - split: the EPSS model version differs from the last computed day's.
+    - additions: KEV entries that join at this day's close: added on or before it,
+      scored that day, and not yet members. The first day is the base, not an addition.
+    """
+    out, basket = {}, set()
+    prev_model = None
+    for d, model in days:
+        if d in halt_days:
+            out[d] = {"halted": True, "split": False, "additions": set()}
+            continue
+        if d not in scores:
+            continue
+        s = scores[d]
+        joining = {c for c, added in kev_added.items() if added <= d and c in s} - basket
+        out[d] = {"halted": False, "split": prev_model is not None and model != prev_model,
+                  "additions": joining if prev_model is not None else set()}
+        basket |= joining
+        prev_model = model
+    return out
+
+
+def expected_kev_join_days(days, kev_added, scores, halt_days):
+    """{cve_id: the day it joins the KEV Blue Chip}: the first computed (unhalted, scored)
+    day on or after its date_added on which EPSS scores it, base day included."""
+    joined = {}
+    for d, _ in days:
+        if d in halt_days or d not in scores:
+            continue
+        for c, added in kev_added.items():
+            if c not in joined and added <= d and c in scores[d]:
+                joined[c] = d
+    return joined

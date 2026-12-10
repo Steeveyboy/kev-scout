@@ -28,7 +28,7 @@ flowchart LR
  
 | Component | Role |
 | --- | --- |
-| **FastAPI app** | `/ask` (and `/ask/stream`) runs a single LLM loop with four tools; `/` is the chat page and `/ask/lab` an experimental one ([docs/ask-experiments.md](docs/ask-experiments.md)); `/dashboard` lists KEV; `/cve/<id>` shows one CVE's KEV entry, EPSS, and EPSS over time; `/epss` shows EPSS trends across all CVEs; `/api/*` serves the JSON behind those pages; `/healthz` and `/readyz` for probes |
+| **FastAPI app** | `/ask` (and `/ask/stream`) runs a single LLM loop with four tools; `/` is the chat page and `/ask/lab` an experimental one ([docs/ask-experiments.md](docs/ask-experiments.md)); `/dashboard` lists KEV; `/cve/<id>` shows one CVE's KEV entry, EPSS, and EPSS over time; `/epss` shows EPSS trends across all CVEs; `/index` is the cyber risk index, a satirical "stock market" of EPSS scores; `/api/*` serves the JSON behind those pages; `/healthz` and `/readyz` for probes |
 | **Ollama** | Serves a small chat model and `nomic-embed-text`, in-cluster. Any OpenAI-compatible API can replace it (the GKE deploy does) |
 | **Postgres + pgvector** | Holds KEV and EPSS as tables and ATT&CK/KEV text as embeddings |
 | **Ingest Job** | Idempotent load and embed of the data snapshots: a daily CronJob in the Helm chart, a one-off service in Docker Compose |

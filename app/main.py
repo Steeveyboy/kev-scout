@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from app import ask_api, dashboard
+from app import ask_api, dashboard, risk_index
 from app.agent import CHAT_MODEL, ask, ask_events
 from app.tools import CVE_PATTERN
 
@@ -198,6 +198,49 @@ def epss_trends(days: int = 7):
         raise HTTPException(422, "days must be 1, 7 or 30")
     with pool.connection(timeout=10) as conn:
         return dashboard.epss_trends(conn, days)
+
+
+@app.get("/index", include_in_schema=False)
+def index_page():
+    """The cyber risk index page. Not /index.html: that name is the Ask page's file."""
+    return FileResponse(STATIC / "risk-index.html")
+
+
+@app.get("/api/index/overview")
+def index_overview():
+    """Every risk index's daily series, the events (splits, halts, IPOs, rebalances) and sizes.
+    Computed by make index (scripts/ingest.py --index); this only reads the stored rows."""
+    with pool.connection(timeout=10) as conn:
+        return risk_index.overview(conn)
+
+
+@app.get("/api/index/report")
+def index_report(day: date | None = None):
+    """The templated market report for `day` (default: the latest computed day), and
+    the analyst's note beside it when scripts/index_report.py wrote one for that day
+    ("analyst": null otherwise), with its grounding-check result."""
+    with pool.connection(timeout=10) as conn:
+        body = risk_index.report(conn, day)
+        if body is not None:
+            body["analyst"] = risk_index.analyst_note(conn, "kev", body["date"])
+    if body is None:
+        raise HTTPException(404, "no index computed for that day (run make index)")
+    return body
+
+
+@app.get("/api/index/attribution")
+def index_attribution(day: date, index: str = "kev", limit: int = Query(25, ge=1, le=1000)):
+    """Each constituent's contribution to an index's move on `day`: the `limit` biggest,
+    plus `total` (the sum over every member, equal to `move`) and by_sector (also summing
+    to `move`; Broad Market members outside KEV are "Not in KEV"). Well under a second
+    for KEV-based indexes; a few seconds for broad, which reads two days of ~150k scores."""
+    if index not in risk_index.INDEXES:
+        raise HTTPException(422, f"index must be one of: {', '.join(risk_index.INDEXES)}")
+    with pool.connection(timeout=10) as conn:
+        body = risk_index.attribution(conn, index, day, limit=limit)
+    if body is None:
+        raise HTTPException(404, f"{index} has no row for {day} (run make index)")
+    return body
 
 
 @app.get("/cve/{cve_id}", include_in_schema=False)

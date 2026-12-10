@@ -30,6 +30,11 @@ epss_changes, once (one day per transaction, resumable; epss_history is only rea
     uv run --env-file .env scripts/ingest.py --epss-compact --dry-run           # what would be copied
     uv run --env-file .env scripts/ingest.py --epss-compact --verify            # copy, then check every day
 
+Recompute the cyber risk indexes (feature #20) over every loaded day, after
+the daily load (about 3 minutes for a year; replaces the index tables whole):
+
+    uv run --env-file .env scripts/ingest.py --index
+
 Before changing this file, read the rules in .github/ingestion-plan.md
 ("Rules for changing ingest and embed").
 """
@@ -38,6 +43,7 @@ import argparse
 import csv
 import gzip
 import json
+import math
 import os
 import sys
 import time
@@ -45,7 +51,10 @@ from pathlib import Path
 
 import psycopg
 
-from app.epss_history import DAY_STATE, day_state_params
+# The app package is installed in the venv (uv sync), so ingest can read EPSS history
+# the one way everything else does, and share the index definitions with the page.
+from app.epss_history import DAY_STATE, day_state_params, loaded_days, scores_on
+from app.risk_index import BROAD_THRESHOLD, HALT_DAYS, INDEXES, kev_indexes_of
 
 RAW = Path(__file__).resolve().parent.parent / "data" / "raw"
 KEV_FILE = RAW / "kev" / "known_exploited_vulnerabilities.json"
@@ -164,6 +173,54 @@ CREATE TABLE IF NOT EXISTS epss_movers (
     PRIMARY KEY (score_date, window_days, direction, rank)
 );
 
+-- The cyber risk index (feature #20, .github/risk-index-plan.md), computed by --index
+-- (make index) over every loaded, unthinned day. All three tables are derived data:
+-- each run replaces them whole, in one transaction.
+--
+-- Who is in each index and when. A CVE is a member at the end of day d when
+-- effective_from <= d and (effective_to IS NULL OR effective_to > d).
+CREATE TABLE IF NOT EXISTS index_constituents (
+    index_id       text NOT NULL,     -- kev, broad, microsoft, sector-<slug> (app/risk_index.py INDEXES)
+    cve_id         text NOT NULL,
+    effective_from date NOT NULL,     -- the day it joined (entered the basket at that day's close)
+    effective_to   date,              -- the day it left; NULL while still a member
+    weight         real NOT NULL DEFAULT 1,  -- v1 is price-weighted: always 1
+    PRIMARY KEY (index_id, cve_id, effective_from)
+);
+
+-- One row per index per computed day. To attribute a day's move to constituents
+-- (feature #22): the members at the end of prev_date, each contributing
+-- weight * (epss(score_date) - epss(prev_date)) / divisor(prev_date); the sum is
+-- level - level(prev_date). app/risk_index.py attribution() does this.
+CREATE TABLE IF NOT EXISTS index_daily (
+    index_id     text NOT NULL,
+    score_date   date NOT NULL,
+    level        double precision NOT NULL,
+    prev_date    date,              -- the day the move is measured from: the last computed, unhalted day
+    divisor      double precision NOT NULL,  -- in effect from this day's close (after its events)
+    price_sum    double precision NOT NULL,  -- sum of members' EPSS at the close = level * divisor
+    constituents integer NOT NULL,           -- members at the close
+    advancers    integer,           -- members (as of prev_date) whose EPSS rose since prev_date
+    decliners    integer,
+    unchanged    integer,
+    carried      integer NOT NULL DEFAULT 0, -- members with no score that day, priced at their last score
+    volatility   double precision,  -- std dev of members' EPSS changes since prev_date; NULL on split and halt days
+    halted       boolean NOT NULL DEFAULT false,  -- feed anomaly: level carried from prev_date
+    split        boolean NOT NULL DEFAULT false,  -- EPSS model changed: divisor reset, level unchanged
+    PRIMARY KEY (index_id, score_date)
+);
+
+CREATE TABLE IF NOT EXISTS index_events (
+    index_id    text NOT NULL,
+    event_date  date NOT NULL,
+    kind        text NOT NULL CHECK (kind IN ('base', 'addition', 'rebalance', 'split', 'halt')),
+    old_divisor double precision,
+    new_divisor double precision,
+    cves        text[],             -- addition: the new members
+    note        text,
+    PRIMARY KEY (index_id, event_date, kind)
+);
+
 CREATE TABLE IF NOT EXISTS attack_techniques (
     technique_id     text PRIMARY KEY,
     name             text NOT NULL,
@@ -175,6 +232,26 @@ CREATE TABLE IF NOT EXISTS attack_techniques (
     url              text
 );
 """
+
+# The index analyst's notes (feature #22). Written by scripts/index_report.py, which
+# calls the LLM and so lives outside this file; only the table is created here. Kept as
+# its own string so that script can create just this table without running all of SCHEMA.
+INDEX_REPORTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS index_reports (
+    index_id     text NOT NULL,
+    score_date   date NOT NULL,
+    text         text NOT NULL,              -- the analyst's note, failed items marked [unverified]
+    reasons      text[] NOT NULL DEFAULT '{}',  -- why the day was picked: big move, split, halt end, IPOs, rebalance
+    facts        jsonb NOT NULL,             -- what the analyst was given and every tool result it saw
+    tool_calls   jsonb NOT NULL,             -- [{tool, arguments}] in order, both passes
+    model        text NOT NULL,
+    check_result jsonb NOT NULL,             -- app/check.py check_grounding() of the final text, plus status
+    revised      boolean NOT NULL DEFAULT false,  -- the first draft failed the check and was rewritten once
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (index_id, score_date)
+);
+"""
+SCHEMA += INDEX_REPORTS_SCHEMA
 
 # The "What changed" digest's tables. Part of SCHEMA; kept as its own string so the
 # tests can create just these tables without running the rest of the schema.
@@ -650,6 +727,185 @@ def compute_epss_movers(conn):
     print(f"epss_movers: top {MOVERS_TOP} risers and fallers stored for {now} ({time.monotonic() - start:.1f}s total)")
 
 
+def pstdev(xs):
+    """Population standard deviation. statistics.pstdev is exact but far too slow for 150k values."""
+    if len(xs) < 2:
+        return None
+    mean = math.fsum(xs) / len(xs)
+    return math.sqrt(math.fsum((x - mean) ** 2 for x in xs) / len(xs))
+
+
+def compute_indexes(conn):
+    """Recompute every risk index over every loaded, unthinned day (feature #20, v1).
+
+    Price-weighted like the Dow: level = sum(epss of members) / divisor, 100 on the
+    first day with scores. The divisor changes only on events, each set so the event
+    itself does not move the level:
+      - addition ("IPO"): a KEV entry joins at the close of the first computed day on
+        or after its date_added on which EPSS scores it;
+      - rebalance: the Broad Market is every CVE with EPSS >= BROAD_THRESHOLD, chosen
+        again on the first computed day of each calendar quarter;
+      - split: the EPSS model version changed, so the level is held and the divisor
+        reset to the new prices;
+      - halt: the days in HALT_DAYS are not computed; the last level is carried.
+    A member with no score on a day keeps its last score ("carried").
+
+    Reads EPSS only through app/epss_history.py. Everything is computed in memory,
+    then the three tables are replaced in one transaction: a stopped run leaves the
+    previous result, and a re-run gives identical rows (sums use math.fsum, which
+    does not depend on order).
+    """
+    days = [d for d in loaded_days(conn) if not d["thinned"]]
+    if not days:
+        print("index: no unthinned EPSS history loaded, nothing to compute")
+        return
+    kev = conn.execute("SELECT cve_id, vendor_project, product, date_added FROM kev ORDER BY cve_id").fetchall()
+    kev_ids = [c for c, _, _, _ in kev]
+    # Which KEV-based indexes each KEV entry belongs to; added by date_added for the IPO check.
+    kev_member_of = {c: kev_indexes_of(v, p) for c, v, p, _ in kev}
+    kev_added = {c: d for c, _, _, d in kev}
+    print(f"index: {len(days)} computed days, {days[0]['score_date']} to {days[-1]['score_date']}; "
+          f"{len(kev)} KEV entries")
+
+    members = {i: {} for i in INDEXES}  # index_id -> {cve_id: effective_from}
+    constituents = []                   # closed membership rows
+    state = {}                          # index_id -> {"level", "divisor", "price_sum"}
+    daily, events = [], []
+    last_price = {}                     # cve_id -> its price at the last computed day
+    prev = None                         # the last computed, unhalted day (a loaded_days dict)
+    broad_quarter = None
+    carried_total = 0
+    t0 = time.monotonic()
+
+    for n, day in enumerate(days, start=1):
+        d = day["score_date"]
+
+        if d in HALT_DAYS:
+            if prev is None:
+                continue  # nothing to carry yet
+            for i, st in state.items():
+                daily.append((i, d, st["level"], prev["score_date"], st["divisor"], st["price_sum"],
+                              len(members[i]), None, None, None, 0, None, True, False))
+                events.append((i, d, "halt", st["divisor"], st["divisor"], None,
+                               f"EPSS feed anomaly: level carried from {prev['score_date']}"))
+            continue
+
+        quarter = (d.year, (d.month - 1) // 3)
+        rebalance = quarter != broad_quarter
+        split = prev is not None and day["model_version"] != prev["model_version"]
+        # A rebalance needs every CVE's score; other days only the members' and KEV's.
+        wanted = None if rebalance else sorted(set(kev_ids) | set(members["broad"]))
+        as_of, scores = scores_on(conn, d, wanted)
+        if as_of != d:
+            print(f"  {d}: no scores of its own (as_of {as_of}), skipped")
+            continue
+
+        # Today's price for everything that is or becomes a member: its score, else its last price.
+        if rebalance:
+            new_broad = {c for c, (e, _) in scores.items() if e >= BROAD_THRESHOLD}
+        else:
+            new_broad = set(members["broad"])
+        joining = {}  # index_id -> CVEs that join at today's close
+        for c in kev_ids:
+            if c in scores and kev_added[c] <= d:
+                for i in kev_member_of[c]:
+                    if c not in members[i]:
+                        joining.setdefault(i, []).append(c)
+        joining["broad"] = sorted(new_broad - set(members["broad"]))
+        leaving_broad = sorted(set(members["broad"]) - new_broad)
+
+        needed = set(new_broad) | set(members["broad"]) | {c for c in kev_ids if c in scores or c in last_price}
+        price, carried = {}, set()
+        for c in needed:
+            if c in scores:
+                price[c] = scores[c][0]
+            elif c in last_price:
+                price[c] = last_price[c]
+                carried.add(c)
+
+        for i in INDEXES:
+            old = members[i]
+            if prev is None or i not in state:
+                level, adv, dec, unch, vol = 100.0, None, None, None, None
+                old_divisor = None
+            else:
+                st = state[i]
+                old_divisor = st["divisor"]
+                changes = [price[c] - last_price[c] for c in old]
+                adv = sum(1 for x in changes if x > 0)
+                dec = sum(1 for x in changes if x < 0)
+                unch = len(changes) - adv - dec
+                if split:
+                    level, vol = st["level"], None
+                else:
+                    level = math.fsum(price[c] for c in old) / st["divisor"]
+                    vol = pstdev(changes)
+
+            for c in joining.get(i, []):
+                old[c] = d
+            if i == "broad":
+                for c in leaving_broad:
+                    constituents.append((i, c, old.pop(c), d))
+            price_sum = math.fsum(price[c] for c in old)
+            if not old:
+                continue  # an index with no members yet starts on its first day with one
+            changed_basket = bool(joining.get(i)) or (i == "broad" and bool(leaving_broad))
+            if old_divisor is None or changed_basket or split:
+                divisor = price_sum / level
+            else:
+                divisor = old_divisor
+            state[i] = {"level": level, "divisor": divisor, "price_sum": price_sum}
+            n_carried = sum(1 for c in old if c in carried)
+            carried_total += n_carried
+            daily.append((i, d, level, prev["score_date"] if prev and old_divisor is not None else None,
+                          divisor, price_sum, len(old), adv, dec, unch, n_carried, vol, False, split))
+
+            if old_divisor is None:
+                events.append((i, d, "base", None, divisor, None, f"index starts at 100 with {len(old)} members"))
+                continue
+            if split:
+                events.append((i, d, "split", old_divisor, divisor, None,
+                               f"EPSS model {prev['model_version']} -> {day['model_version']}: level held, divisor reset"))
+            if i == "broad" and rebalance:
+                events.append((i, d, "rebalance", old_divisor, divisor, None,
+                               f"quarterly rebalance at EPSS >= {BROAD_THRESHOLD:.0%}: {len(joining['broad'])} in, "
+                               f"{len(leaving_broad)} out, {len(old)} members"))
+            elif joining.get(i):
+                events.append((i, d, "addition", old_divisor, divisor, joining[i],
+                               f"{len(joining[i])} new KEV listing(s)"))
+
+        if rebalance:
+            broad_quarter = quarter
+        last_price.update(price)
+        prev = day
+        if n % 10 == 0 or n == len(days):
+            print(f"  {n}/{len(days)} days ({d}, {time.monotonic() - t0:.0f}s)")
+
+    for i, m in members.items():
+        constituents.extend((i, c, f, None) for c, f in m.items())
+
+    with conn.transaction():
+        conn.execute("DELETE FROM index_constituents")
+        conn.execute("DELETE FROM index_daily")
+        conn.execute("DELETE FROM index_events")
+        with conn.cursor() as cur:
+            with cur.copy("COPY index_constituents (index_id, cve_id, effective_from, effective_to) FROM STDIN") as copy:
+                for row in constituents:
+                    copy.write_row(row)
+            with cur.copy("COPY index_daily (index_id, score_date, level, prev_date, divisor, price_sum, constituents,"
+                          " advancers, decliners, unchanged, carried, volatility, halted, split) FROM STDIN") as copy:
+                for row in daily:
+                    copy.write_row(row)
+            with cur.copy("COPY index_events (index_id, event_date, kind, old_divisor, new_divisor, cves, note)"
+                          " FROM STDIN") as copy:
+                for row in events:
+                    copy.write_row(row)
+    kev_levels = [r[2] for r in daily if r[0] == "kev"]
+    print(f"index: {len(daily)} daily rows, {len(events)} events, {len(constituents)} constituent rows; "
+          f"KEV Blue Chip {min(kev_levels):.2f} to {max(kev_levels):.2f}, last {kev_levels[-1]:.2f}; "
+          f"{carried_total} member-days priced at a carried score ({time.monotonic() - t0:.0f}s)")
+
+
 def compact_epss_history(conn, dry_run=False):
     """Feature #6 option 3: copy the old epss_history table (every CVE, every day)
     into epss_changes (only changes), oldest day first.
@@ -790,6 +1046,8 @@ def main():
                       help="store the top EPSS risers and fallers (1, 7, 30 days) for the latest loaded day")
     mode.add_argument("--epss-compact", action="store_true",
                       help="copy the old epss_history table into epss_changes (only changes), day by day")
+    mode.add_argument("--index", action="store_true",
+                      help="recompute the cyber risk indexes over every loaded day (run after ingest, like --epss-movers)")
     parser.add_argument("--delete-loaded", action="store_true",
                         help="with --epss-backfill: delete each file once its day is in the database")
     parser.add_argument("--dry-run", action="store_true",
@@ -806,7 +1064,7 @@ def main():
     if not dsn:
         sys.exit("DATABASE_URL is not set (see .env.example)")
 
-    if args.epss_backfill or args.epss_compact or args.epss_movers:
+    if args.epss_backfill or args.epss_compact or args.epss_movers or args.index:
         # connect_timeout and lock_timeout: fail with a clear error instead of waiting on a stuck session.
         with psycopg.connect(dsn, autocommit=True, connect_timeout=30, options="-c lock_timeout=60000") as conn:  # each day commits in its own transaction
             # The backend pid matches pg_stat_activity.pid, to see what a stuck run is waiting on.
@@ -819,6 +1077,8 @@ def main():
                 fill_missing_stats(conn)
             elif args.epss_movers:
                 compute_epss_movers(conn)
+            elif args.index:
+                compute_indexes(conn)
             else:
                 compact_epss_history(conn, dry_run=args.dry_run)
                 if args.verify and not args.dry_run and verify_epss_changes(conn):

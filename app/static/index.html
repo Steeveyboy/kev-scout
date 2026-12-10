@@ -28,11 +28,11 @@
     --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
   }
   header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-  #theme, #dash, #epss {
+  #theme, #dash, #epss, #riskidx {
     padding: 4px 10px; font-size: .85rem; font-weight: 400; white-space: nowrap; text-decoration: none; border-radius: 8px;
     color: var(--muted); background: transparent; border: 1px solid var(--border);
   }
-  #theme:hover, #dash:hover, #epss:hover { color: var(--text); border-color: var(--muted); }
+  #theme:hover, #dash:hover, #epss:hover, #riskidx:hover { color: var(--text); border-color: var(--muted); }
   * { box-sizing: border-box; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
@@ -140,6 +140,7 @@
       <p class="sub">What do I patch first? Answers cite the CVE and ATT&amp;CK IDs they used.</p>
     </div>
     <div style="display:flex; gap:8px">
+      <a id="riskidx" href="/index">Index</a>
       <a id="epss" href="/epss">EPSS trends</a>
       <a id="dash" href="/dashboard">Dashboard &rarr;</a>
       <button id="theme" type="button" aria-label="Toggle dark mode"></button>

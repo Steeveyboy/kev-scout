@@ -368,3 +368,43 @@ def test_ask_cves_unknown_id_is_not_found(client):
 @pytest.mark.parametrize("ids", ["", "not-a-cve", ",".join(f"CVE-2020-{n:05d}" for n in range(26))])
 def test_ask_cves_rejects_bad_input(client, ids):
     assert client.get(f"/api/ask/cves?ids={ids}").status_code in (400, 422)
+
+
+# --- Risk index page: /index and /api/index/* (needs make index) ----------------------
+
+
+def test_index_page_served(client):
+    response = client.get("/index")
+    assert response.status_code == 200
+    assert "/api/index/overview" in response.text
+    assert "Not security advice" in response.text
+
+
+def test_index_overview(client):
+    body = client.get("/api/index/overview").json()
+    if not body["series"]:
+        pytest.skip("index_daily is empty: run make index")
+    assert body["series"]["kev"][0]["level"] == 100.0
+    assert {i["index_id"] for i in body["indexes"]} >= {"kev", "broad", "microsoft", "sector-other"}
+
+
+def test_index_report_and_errors(client):
+    if not client.get("/api/index/overview").json()["series"]:
+        pytest.skip("index_daily is empty: run make index")
+    assert client.get("/api/index/report").json()["disclaimer"] == "Not security advice."
+    assert client.get("/api/index/report?day=1999-01-01").status_code == 404
+    assert client.get("/api/index/attribution?day=2026-12-01&index=nope").status_code == 422
+
+
+def test_index_report_carries_the_analyst_note(client):
+    """"analyst" is always present: null, or the stored note with its check (scripts/index_report.py)."""
+    if not client.get("/api/index/overview").json()["series"]:
+        pytest.skip("index_daily is empty: run make index")
+    body = client.get("/api/index/report").json()
+    assert "analyst" in body
+    note = client.get("/api/index/report?day=2026-12-01").json()["analyst"]
+    if note is None:
+        pytest.skip("no analyst note for 2026-12-01: run scripts/index_report.py --day 2026-12-01")
+    assert note["status"] in ("checked", "revised", "unverified")
+    assert note["text"] and note["model"] and isinstance(note["tools"], list)
+    assert note["check"]["ok"] == (note["status"] != "unverified")

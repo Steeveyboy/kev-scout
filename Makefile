@@ -16,7 +16,7 @@ UV := uv run --env-file .env
 # Port for make run. Set it to run several checkouts (worktrees) side by side.
 PORT ?= 8000
 
-.PHONY: help setup db data ingest backfill movers compact thin run test tests verify cloud-db
+.PHONY: help setup db data ingest backfill movers compact index thin run test tests verify cloud-db
 
 help:   ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
@@ -48,6 +48,9 @@ backfill: .env db   ## download + load EPSS history (EPSS_HISTORY_DAYS=90 or EPS
 
 movers: .env db   ## store the top EPSS risers and fallers (1, 7, 30 days) for the latest day; run daily after ingest
 	$(UV) scripts/ingest.py --epss-movers
+
+index: .env db   ## recompute the cyber risk indexes over all loaded days; run daily after ingest
+	$(UV) scripts/ingest.py --index
 
 # Feature #6 option 3: copy the old epss_history table into epss_changes (only changed
 # scores), one day at a time, resumable. DRY_RUN=1 shows what would be copied;
