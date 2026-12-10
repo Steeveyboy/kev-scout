@@ -13,13 +13,10 @@ named `date` for the model, so this module uses dt.date for the class.
 import datetime as dt
 
 from app.dashboard import cve_detail
-from app.risk_index import HALT_DAYS, INDEXES, SECTORS, _daily, _events, attribution, sector_of
+from app.risk_index import HALT_DAYS, INDEXES, RESCORING_DAYS, SECTORS, _daily, _events, attribution, sector_of
 from app.tools import CVE_PATTERN
 
 HISTORY_POINTS = 10  # get_cve keeps only the latest EPSS points; the full history is on /cve/<id>
-# Since the June 2026 model change EPSS re-scores many CVEs around the 24th of the month
-# (analysis/03_case_studies.ipynb; risk-index-plan.md "Monthly re-scoring").
-RESCORING_DAYS = range(22, 27)
 
 
 def _day(value):

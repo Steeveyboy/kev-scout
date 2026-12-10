@@ -208,6 +208,18 @@ The per-day index query drives primary-key lookups on `epss_history (score_date,
 - **Joining vs added.** `kev_added` marks each entry with `joins_index_on`: an entry joins on the first computed day EPSS scores it, so CVE-2026-20262, added 2026-06-15, joined 2026-06-22. The IPO count is `index_events`'. `index_events` also gives `move_spans_days` and a plain `move_meaning` (a weekly point, the day after the halt, or one day). Fails → one rewrite with the problems and the facts; fails again → stored with the failed items marked `[unverified]`, badge "unverified".
 - **Two "leading sectors".** The templated report's "Best sector" is the sector *index* with the biggest percent change; the analyst's leading sector is the sector that *contributed* most points to the KEV Blue Chip's move. On 2026-12-01 they differ (Edge & VPN +4.24% vs Enterprise apps, 0.76 of 2.31 points). Both are right; the analyst's prompt asks for the contributing one (first in `by_sector`).
 
+## Future: toggle between the index and the real exploit probability
+
+Not built. A switch on the /index charts between the index level (the market metaphor) and the quantity underneath it: the sum of the basket's EPSS scores, which is the expected number of constituents exploited in the next 30 days (if EPSS is calibrated). For the KEV Blue Chip that is about 834 on 2026-01-05 and 959 on 2026-12-04; per sector it says how many of that sector's KEV CVEs are expected to be exploited.
+
+- **Shows:** the same charts (headline, sectors, Magnificent One) with the y axis in "expected CVEs exploited in 30 days" instead of points, and the tiles likewise. The glossary entry "Index level" already explains the link.
+- **Data:** `index_daily.price_sum` is already stored for every index and day (Σ epss of the members at the close); nothing new to compute. The toggle only changes which column the page plots.
+- **Pitfalls:**
+  - Basket growth: the sum rises whenever KEV adds CVEs (and jumps at each Broad Market rebalance), which the index level hides by design. The page must mark additions and rebalances on this view, or show "expected exploited per constituent" (price_sum / constituents) beside it.
+  - Split day: on 2026-06-15 every score moved because the EPSS model changed. The index holds its level; the raw sum does not, so this view shows a jump that is the model, not the world. Mark it, and never compare sums across the split as if they were the same scale.
+  - Halt days carry the last sum; shade them as now.
+  - Calibration: "expected number" holds only if EPSS is calibrated for KEV CVEs, which are by definition already exploited. Say so in the note.
+
 ## Methodology pitfalls (the educational content)
 
 - **Growth bias.** Over 40k CVEs are published a year. An index of "all CVEs" goes up just because more exist. Hence a fixed basket, rebalanced quarterly, with the divisor keeping the level continuous. This is exactly why real indexes have divisors.

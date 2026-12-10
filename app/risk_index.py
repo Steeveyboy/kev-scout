@@ -46,6 +46,10 @@ BROAD_THRESHOLD = 0.01
 # index carries the last level forward and the days are flagged, not computed.
 HALT_DAYS = frozenset(date(2026, 11, 25) + timedelta(days=i) for i in range(6))  # 11-25 .. 11-30
 
+# Since the June 2026 model change EPSS re-scores many CVEs around the 24th of the month
+# (analysis/03_case_studies.ipynb; risk-index-plan.md "Monthly re-scoring"). Days of the month.
+RESCORING_DAYS = range(22, 27)
+
 # --- Sector map: KEV (vendor_project, product) -> sector slug -----------------------
 # Statically coded, as the plan asks. A product rule (vendor, words in the product
 # name) is checked first, in order; then the vendor's default; anything else is
@@ -385,6 +389,85 @@ def attribution(conn, index_id, day, limit=None):
     return out
 
 
+COMPONENT_SORTS = ("contribution", "epss")
+
+
+def components(conn, index_id, day, sort="contribution", limit=50):
+    """The members of an index at the close of `day`, for the drill-down on /index.
+
+    Each member: its EPSS on the day (priced as make index prices it), its score at
+    prev_date ("was"), its contribution to the day's move (as in attribution(); None for
+    a member that joined at this close, and for every member on a base, split or halted
+    day, where the move has no per-member split), the day it joined, its KEV vendor,
+    product and sector, and whether KEV says it is used by ransomware.
+
+    sort: "contribution" (biggest first by size) or "epss" (highest first). Only the
+    first `limit` are returned; "constituents" is the full count. The Broad Market
+    (~150k members) takes a few seconds: it reads two days of scores.
+    Returns None if the index has no row for `day`.
+    """
+    row = _row(conn, index_id, day)
+    if row is None:
+        return None
+    d = date.fromisoformat(row["score_date"])
+    members = conn.execute(
+        """
+        SELECT c.cve_id, c.weight, c.effective_from, k.vendor_project, k.product, k.ransomware_use = 'Known'
+        FROM index_constituents c LEFT JOIN kev k USING (cve_id)
+        WHERE c.index_id = %(i)s AND c.effective_from <= %(d)s
+          AND (c.effective_to IS NULL OR c.effective_to > %(d)s)
+        """,
+        {"i": index_id, "d": d},
+    ).fetchall()
+    days = _computed_days(conn)
+    lookup = lambda x, wanted: {c: e for c, (e, _) in scores_on(conn, x, wanted)[1].items()}
+    ids = [m[0] for m in members]
+    priced_on = date.fromisoformat(row["prev_date"]) if row["halted"] else d  # a halt carries the last prices
+    now = prices_as_of(priced_on, ids, days, lookup)
+
+    reason, then, divisor = None, {}, None
+    if row["prev_date"] is None:
+        reason = "base day: no move to split up"
+    elif row["halted"]:
+        reason = "trading halt: prices carried from the last day before it"
+    elif row["split"]:
+        reason = "split: the divisor absorbed every price change"
+    else:
+        prev = _row(conn, index_id, row["prev_date"])
+        divisor = prev["divisor"]
+        p = date.fromisoformat(row["prev_date"])
+        old = [m[0] for m in members if m[2] <= p]  # members at the previous close
+        then = prices_as_of(p, old, days, lookup)
+
+    def contribution(m):
+        cve, weight = m[0], m[1]
+        if divisor is None or cve not in then:
+            return None
+        return weight * (now[cve] - then[cve]) / divisor
+
+    if divisor is None:
+        sort = "epss"  # no per-member contributions on this day
+
+    def key(m):
+        if sort == "epss":
+            return (now.get(m[0], -1.0), m[0])
+        c = contribution(m)
+        return (abs(c) if c is not None else -1.0, m[0])
+
+    top = heapq.nlargest(limit, members, key=key)
+    return {
+        "index_id": index_id, "name": INDEXES[index_id], "date": row["score_date"], "prev_date": row["prev_date"],
+        "level": row["level"], "constituents": len(members), "sort": sort, "reason": reason,
+        "members": [
+            {"cve_id": cve, "vendor_project": v, "product": pr,
+             "sector": SECTORS[sector_of(v, pr)] if v else NOT_IN_KEV, "in_kev": v is not None,
+             "epss": now.get(cve), "was": then.get(cve), "contribution": contribution(m),
+             "joined": joined.isoformat(), "ransomware": bool(rw)}
+            for m in top for cve, _, joined, v, pr, rw in [m]
+        ],
+    }
+
+
 # --- The daily report: templated, from the numbers ------------------------------------
 
 def _pct(new, old):
@@ -404,9 +487,21 @@ def _n(count, word):
     return f"{count} {word}{'' if count == 1 else 's'}"
 
 
+def _cve_name(c):
+    """"Fortinet FortiOS CVE-2018-13379": vendor, product and ID, from an attribution row."""
+    vendor, product = c.get("vendor_project") or "", c.get("product") or ""
+    who = product if product.startswith(vendor) else f"{vendor} {product}".strip()  # not "Microsoft Microsoft"
+    return f"{who} {c['cve_id']}" if who else c["cve_id"]
+
+
 def report(conn, day=None):
     """The market close report for `day` (default: the latest computed day), built from
     index_daily, index_events and the KEV attribution. Deterministic: same numbers, same words.
+
+    Every headline names something from that day's facts: the move, the top contributing
+    CVE (vendor, product), the leading sector by contribution, an event (split, halt,
+    rebalance, IPOs with one named) or the monthly re-scoring window. Market phrasing is
+    fine; a cause the data does not show is not. The facts used are returned in "facts".
     Returns None if nothing has been computed for that day."""
     if day is None:
         day = conn.execute("SELECT max(score_date) FROM index_daily WHERE index_id = 'kev'").fetchone()[0]
@@ -417,17 +512,22 @@ def report(conn, day=None):
     if kev is None:
         return None
     day_s = kev["score_date"]
+    d = date.fromisoformat(day_s)
     events = _events(conn, "WHERE event_date = %s", (day,))
+    kinds = sorted({e["kind"] for e in events if e["index_id"] in ("kev", "broad")})
     ipos = sorted({c for e in events if e["index_id"] == "kev" and e["kind"] == "addition" for c in (e["cves"] or [])})
+    rebalance = next((e for e in events if e["index_id"] == "broad" and e["kind"] == "rebalance"), None)
+    first_split = conn.execute("SELECT min(event_date) FROM index_events WHERE kind = 'split'").fetchone()[0]
+    rescoring = bool(first_split and d > first_split and d.day in RESCORING_DAYS and not kev["halted"])
 
     prev = {r["index_id"]: r for r in _daily(conn, "WHERE score_date = %s", (kev["prev_date"],))} if kev["prev_date"] else {}
     change = {i: _pct(r["level"], prev[i]["level"]) for i, r in rows.items() if i in prev}
     sectors = sorted(((SECTORS[i.removeprefix("sector-")], change[i]) for i in rows
                       if i.startswith("sector-") and i in change and i != "sector-other"),
                      key=lambda x: -x[1])
-    gap = (date.fromisoformat(day_s) - date.fromisoformat(kev["prev_date"])).days if kev["prev_date"] else 0
+    gap = (d - date.fromisoformat(kev["prev_date"])).days if kev["prev_date"] else 0
     resumed = kev["prev_date"] is not None and any(
-        date.fromisoformat(kev["prev_date"]) < h < date.fromisoformat(day_s) for h in HALT_DAYS)
+        date.fromisoformat(kev["prev_date"]) < h < d for h in HALT_DAYS)
     if resumed:
         since = f" since {kev['prev_date']}, the last day before the halt"
     elif gap > 1:
@@ -440,20 +540,36 @@ def report(conn, day=None):
              "advancers": kev["advancers"], "decliners": kev["decliners"], "unchanged": kev["unchanged"],
              "fear_gauge": rows.get("broad", {}).get("volatility"), "ipos": ipos,
              "expected_exploited": kev["price_sum"], "halted": kev["halted"], "split": kev["split"],
-             "interval_days": gap or None, "weekly": gap > 1 and not resumed}
+             "interval_days": gap or None, "weekly": gap > 1 and not resumed, "resumed_after_halt": resumed,
+             "events": kinds, "monthly_rescoring_window": rescoring,
+             "top_contributor": None, "lead_sector": None, "ipo_named": None}
     paragraphs = []
 
+    # A named IPO for the headline: the first listing with its vendor and product.
+    ipo_tag = ""
+    if ipos:
+        v, p = conn.execute("SELECT vendor_project, product FROM kev WHERE cve_id = %s", (ipos[0],)).fetchone()
+        facts["ipo_named"] = {"cve_id": ipos[0], "vendor_project": v, "product": p}
+        more = f" and {len(ipos) - 1} more" if len(ipos) > 1 else ""
+        ipo_tag = f"; {_n(len(ipos), 'IPO')}: {_cve_name({'cve_id': ipos[0], 'vendor_project': v, 'product': p})}{more}"
+
     if kev["prev_date"] is None:
-        headline = "Opening bell: the KEV Blue Chip lists at 100."
+        headline = f"Opening bell: KEV Blue Chip lists at 100 with {kev['constituents']:,} KEV CVEs (base day)."
         paragraphs.append(f"The index starts on {day_s} with {kev['constituents']} constituents, every KEV entry "
                           "scored by EPSS that day. Every later level is relative to this day.")
     elif kev["halted"]:
-        headline = "Trading halted: EPSS feed under review."
+        headline = (f"Trading halt: EPSS feed anomaly ({min(HALT_DAYS)} to {max(HALT_DAYS)}); "
+                    f"KEV Blue Chip held at {kev['level']:.2f} from {kev['prev_date']}.")
         paragraphs.append(f"FIRST's scores for {day_s} are part of a known anomaly ({min(HALT_DAYS)} to {max(HALT_DAYS)}: "
                           f"lower scores across most CVEs, recovering the day after). The KEV Blue Chip is held at "
                           f"{kev['level']:.2f}, its level on {kev['prev_date']}. No crash happened; the data did.")
     elif kev["split"]:
-        headline = "EPSS announces a stock split; markets unmoved, by design."
+        models = dict(conn.execute(
+            "SELECT score_date, model_version FROM epss_history_days WHERE score_date IN (%s, %s)",
+            (kev["prev_date"], day_s)).fetchall())
+        old_m, new_m = models.get(date.fromisoformat(kev["prev_date"])), models.get(d)
+        headline = (f"Split: new EPSS model {new_m} replaces {old_m}; KEV Blue Chip held at {kev['level']:.2f} "
+                    f"as {kev['advancers']:,} constituents re-price up and {kev['decliners']:,} down.")
         paragraphs.append(f"A new EPSS model shipped on {day_s}, so every score changed at once. That says more about "
                           f"the model than about attackers, so the divisor was reset (from {prev['kev']['divisor']:.4f} to "
                           f"{kev['divisor']:.4f}) and the KEV Blue Chip stays at {kev['level']:.2f}. Under the new model "
@@ -461,30 +577,52 @@ def report(conn, day=None):
     else:
         pct = change["kev"]
         mood = ("higher" if pct >= 0.25 else "lower" if pct <= -0.25 else "flat")
-        lead = sectors[0] if pct >= 0 else sectors[-1]
-        headline = {"higher": f"Cyber markets close higher as {lead[0]} rallies.",
-                    "lower": f"Cyber markets slip as {lead[0]} cools.",
-                    "flat": "Cyber markets drift sideways; analysts blame Mercury."}[mood]
-        if abs(pct) >= 2:
-            headline = (f"Exploit frenzy: KEV Blue Chip jumps {pct:.1f}%." if pct > 0
-                        else f"Patch rally: KEV Blue Chip sheds {-pct:.1f}%.")
+        att = attribution(conn, "kev", d)
+        want_up = pct >= 0
+        top = lead = None
+        if att and att["contributions"]:
+            top = next((c for c in att["contributions"] if (c["contribution"] > 0) == want_up), None)
+            if mood == "flat":
+                top = att["contributions"][0]  # the biggest mover either way
+        if att and att["by_sector"]:
+            lead = next((s for s in att["by_sector"] if (s["contribution"] > 0) == want_up and s["contribution"]), None)
+        if top:
+            facts["top_contributor"] = {k: top[k] for k in ("cve_id", "vendor_project", "product", "was", "now", "contribution")}
+        if lead:
+            facts["lead_sector"] = lead
+
+        move = (top["now"] - top["was"]) * 100 if top else 0
+        mover = (f"{_cve_name(top)} {'jumps' if move > 0 else 'drops'} {abs(move):.1f} pts" if top else None)
+        if mood == "flat":
+            flat = "±0.00%" if abs(pct) < 0.005 else f"{pct:+.2f}%"
+            headline = (f"KEV Blue Chip flat at {kev['level']:.2f} ({flat}); biggest mover {mover}" if mover
+                        else f"KEV Blue Chip unchanged at {kev['level']:.2f}: no constituent's score moved")
+            headline += f", breadth {kev['advancers']} up / {kev['decliners']} down"
+        else:
+            direction = "higher" if mood == "higher" else "lower"
+            verb = ("leads" if mood == "higher" else "drags")
+            head = (f"{lead['sector']} {verb} KEV Blue Chip {abs(pct):.2f}% {direction}" if lead
+                    else f"KEV Blue Chip {abs(pct):.2f}% {direction}")
+            headline = head + (f" as {mover}" if mover else "")
         if facts["weekly"]:
             headline = f"Week to {day_s}: {headline}"
         if resumed:
-            headline = f"Trading resumes after the halt; KEV Blue Chip {'up' if pct >= 0 else 'down'} {abs(pct):.1f}% on the gap."
+            headline = (f"Trading resumes after the halt: KEV Blue Chip {pct:+.2f}% since {kev['prev_date']}"
+                        + (f", led by {_cve_name(top)}" if top else ""))
+        if rescoring:
+            headline = f"Monthly re-scoring window: {headline}"
+        if rebalance:
+            headline += "; Broad Market rebalanced"
+        headline += ipo_tag + "."
+
         sent = _moved("The KEV Blue Chip", pct, kev["level"]) + since
-        att = attribution(conn, "kev", date.fromisoformat(day_s))
-        top = None
-        if att and att["contributions"]:
-            want_up = pct >= 0
-            top = next((c for c in att["contributions"] if (c["contribution"] > 0) == want_up), None)
         if top:
-            move = (top["now"] - top["was"]) * 100
             sent += (f"{'; the biggest single move was' if mood == 'flat' else ', led by'} "
                      f"{'a jump' if move > 0 else 'a drop'} of {abs(move):.1f} EPSS points in {top['cve_id']} "
                      f"({top['vendor_project']} {top['product']})")
-            facts["top_contributor"] = {k: top[k] for k in ("cve_id", "was", "now", "contribution")}
         paragraphs.append(sent + ".")
+        if lead:
+            paragraphs.append(f"By contribution to the move, {lead['sector']} led ({lead['contribution']:+.3f} index points).")
         tone = "positive" if kev["advancers"] > kev["decliners"] else "negative" if kev["advancers"] < kev["decliners"] else "even"
         paragraphs.append(f"Breadth was {tone}, with {_n(kev['advancers'], 'advancer')} to "
                           f"{_n(kev['decliners'], 'decliner')} and {kev['unchanged']:,} unchanged.")
@@ -492,9 +630,14 @@ def report(conn, day=None):
             paragraphs.append(_moved("The Broad Market", change["broad"], rows["broad"]["level"]) + ".")
         if sectors:
             best, worst = sectors[0], sectors[-1]
-            paragraphs.append(f"Best sector: {best[0]} ({best[1]:+.2f}%). Worst: {worst[0]} ({worst[1]:+.2f}%).")
+            paragraphs.append(f"Best sector index: {best[0]} ({best[1]:+.2f}%). Worst: {worst[0]} ({worst[1]:+.2f}%).")
         if resumed:
             paragraphs.append("Trading resumed after the halt. The move covers every day of it, so expect it to look bigger than a normal day's.")
+        if rescoring:
+            paragraphs.append("Since the June model change, EPSS re-scores many CVEs around the 24th of each month, "
+                              "so large moves in this window are usually the model's schedule.")
+        if rebalance:
+            paragraphs.append(f"The Broad Market was rebalanced: {rebalance['note']}. The divisor absorbed it.")
 
     if ipos:
         names = ", ".join(ipos[:5]) + (f" and {len(ipos) - 5} more" if len(ipos) > 5 else "")

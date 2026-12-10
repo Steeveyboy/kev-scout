@@ -180,6 +180,31 @@ def index_attribution(day: date, index: str = "kev", limit: int = Query(25, ge=1
     return body
 
 
+@app.get("/api/index/components")
+def index_components(index: str = "kev", day: str | None = None, sort: str = "contribution", limit: str = "50"):
+    """The members of an index at the close of `day` (default: the latest computed day):
+    EPSS, contribution to the day's move, date joined, ransomware flag. sort is
+    contribution or epss; limit 1 to 2000 ("constituents" is the full count). 400 on a bad
+    parameter, 404 if the index has no row for that day. A few seconds for broad."""
+    if index not in risk_index.INDEXES:
+        raise HTTPException(400, f"index must be one of: {', '.join(risk_index.INDEXES)}")
+    if sort not in risk_index.COMPONENT_SORTS:
+        raise HTTPException(400, f"sort must be one of: {', '.join(risk_index.COMPONENT_SORTS)}")
+    if not limit.isdigit() or not 1 <= int(limit) <= 2000:
+        raise HTTPException(400, "limit must be a whole number from 1 to 2000")
+    try:
+        when = date.fromisoformat(day) if day else None
+    except ValueError:
+        raise HTTPException(400, "day must be YYYY-MM-DD")
+    with pool.connection(timeout=10) as conn:
+        if when is None:
+            when = conn.execute("SELECT max(score_date) FROM index_daily WHERE index_id = %s", (index,)).fetchone()[0]
+        body = risk_index.components(conn, index, when, sort, int(limit)) if when else None
+    if body is None:
+        raise HTTPException(404, f"{index} has no row for {day} (run make index)")
+    return body
+
+
 @app.get("/cve/{cve_id}", include_in_schema=False)
 def cve_page(cve_id: str):
     """The CVE detail page. It reads the ID from its own URL and calls /api/cve/{cve_id}."""
