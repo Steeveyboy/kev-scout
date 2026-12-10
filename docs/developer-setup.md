@@ -80,6 +80,27 @@ uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost
 
 The `Makefile` wraps these: `make help` lists the targets.
 
+### What changed (the digest)
+
+The panel at the top of `/dashboard` and `GET /api/digest` list what the latest ingest changed: new KEV entries, delisted ones, the day's biggest EPSS risers, and KEV due dates in the next 14 days (plus how many are overdue).
+
+Every `ingest.py` run records itself in `ingest_runs` and each KEV ID's first sighting in `kev_seen`. The first run on a database records the whole catalog as the baseline, so it lists nothing as new; from the next run on, the digest shows what appeared since the run before. Re-running ingest with the same KEV file reports nothing new.
+
+```bash
+make ingest                                         # prints "kev changes: N new, M delisted (run K)"
+make movers                                         # fills the EPSS jumps; without it they are missing or stale
+curl -s localhost:8000/api/digest | python -m json.tool
+curl -s "localhost:8000/api/digest?since=2026-11-01" | python -m json.tool   # first seen on or after a date
+```
+
+Without `since`, the digest shows the latest run that changed anything, so a second `make ingest` (or a CronJob retry) with the same catalog does not hide what the run before found; `last_run` says when the newest run was. With `since`, entries from the baseline run count from CISA's `dateAdded`, since tracking began with them. `today=YYYY-MM-DD` and `tz=<IANA zone>` set the calendar that due dates and `since` use (default: the server's date and UTC; the dashboard sends the browser's). At most 100 new entries are listed; `new_kev_total` has the full count. A bad date or zone answers 400.
+
+If a KEV download comes back empty or more than 10% smaller than the last run's, ingest prints a warning and records no delistings for that run (`ingest_runs.delistings_skipped`).
+
+```sql
+SELECT id, started_at, kev_count, new_kev_count, delisted_count, baseline FROM ingest_runs ORDER BY id DESC LIMIT 5;
+```
+
 ### EPSS history (optional)
 
 Every `ingest.py` run appends that day's EPSS scores to `epss_history`. To also load past days:

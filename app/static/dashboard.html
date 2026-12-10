@@ -50,6 +50,32 @@
   .pill:hover { color: var(--text); border-color: var(--muted); }
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
 
+  /* "What changed" digest panel, above everything else */
+  .digest { margin-bottom: 24px; padding: 0; }
+  .digest > summary {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; padding: 12px 16px;
+    cursor: pointer; list-style: none;
+  }
+  .digest > summary::-webkit-details-marker { display: none; }
+  .digest > summary::before { content: "▸"; color: var(--muted); transition: transform .15s; }
+  .digest[open] > summary::before { transform: rotate(90deg); }
+  .digest > summary h2 { margin: 0; }
+  .digest .body { padding: 0 16px 16px; }
+  .digest .since { display: flex; gap: 8px; align-items: center; font-size: .85rem; color: var(--muted); margin-bottom: 12px; }
+  .digest .since input, .digest .since button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; }
+  .digest .cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .digest h3 { font-size: .9rem; margin: 0 0 6px; }
+  .digest ul { list-style: none; margin: 0; padding: 0; }
+  .digest li { padding: 6px 0; border-top: 1px solid var(--border); font-size: .85rem; }
+  .digest li:first-child { border-top: none; }
+  .digest li .id { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-weight: 700; }
+  .digest li .what { color: var(--muted); }
+  .digest .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .digest .right { margin-left: auto; color: var(--muted); white-space: nowrap; }
+  .digest .big { font-size: 1.4rem; font-weight: 700; }
+  .warn { margin: 0 0 6px; padding: 6px 8px; font-size: .8rem; border-left: 3px solid var(--accent); background: var(--code); }
+  @media (max-width: 760px) { .digest .cols { grid-template-columns: minmax(0, 1fr); } }
+
   /* Top: horoscope + stat tiles */
   .top { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 12px; margin-bottom: 24px; }
   .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -129,7 +155,7 @@
     .top { grid-template-columns: minmax(0, 1fr); }
   }
   @media (prefers-reduced-motion: reduce) {
-    .card { transition: none; }
+    .card, .digest > summary::before { transition: none; }
   }
   /* Corner links: the GitHub repo (top right) and the powered-by badge (bottom right).
      The GitHub icon sits in the header nav on narrow screens and moves to the corner once there is room. */
@@ -161,6 +187,23 @@
       <a class="gh" href="https://github.com/Steeveyboy/kev-scout" target="_blank" rel="noopener" aria-label="kev-scout on GitHub" title="kev-scout on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
     </div>
   </header>
+
+  <details class="panel digest" id="digest" open>
+    <summary><h2>What changed</h2><span class="muted" id="digest-summary">Loading…</span></summary>
+    <div class="body">
+      <form class="since" id="digest-since">
+        <label for="since">Since</label>
+        <input type="date" id="since">
+        <button type="submit">Show</button>
+        <button type="button" id="since-clear" hidden>Since the last ingest</button>
+      </form>
+      <div class="cols">
+        <div><h3 id="new-title">New in KEV</h3><div id="new-kev"></div></div>
+        <div><h3>EPSS jumps <span class="muted" id="jumps-range"></span></h3><div id="jumps"></div></div>
+        <div><h3>Due in the next <span id="due-days">14</span> days</h3><div id="due"></div></div>
+      </div>
+    </div>
+  </details>
 
   <section class="top">
     <div class="panel horoscope" id="horoscope">
@@ -409,6 +452,112 @@ new IntersectionObserver((entries) => { if (entries[0].isIntersecting && !moreEl
 
 // A filter can arrive in the URL (/dashboard?q=ivanti), so filtered views can be shared.
 qEl.value = new URLSearchParams(location.search).get("q") ?? "";
+
+// --- "What changed" digest ----------------------------------------------------
+const digestEl = document.getElementById("digest");
+// Remember whether the panel was folded away.
+try { if (localStorage.getItem("digest-open") === "false") digestEl.open = false; } catch {}
+digestEl.addEventListener("toggle", () => { try { localStorage.setItem("digest-open", String(digestEl.open)); } catch {} });
+
+const shortDate = (s) => parseDay(s.slice(0, 10)).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+const when = (ts) => new Date(ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const muted = (text) => el("p", { className: "muted", textContent: text });
+const cveLink = (id) => el("a", { className: "id", href: cvePage(id), textContent: id });
+const ransomBadge = (k) => k.ransomware ? el("span", { className: "badge ransom", textContent: "ransomware" }) : null;
+const epssText = (k) => k.epss == null ? "no EPSS" : `EPSS ${pct(k.epss)}%`;
+
+function kevItem(k, right) {
+  return el("li", {},
+    el("div", { className: "row" }, cveLink(k.cve_id), ransomBadge(k), el("span", { className: "right", textContent: right })),
+    el("div", { className: "what", textContent: `${k.vendor_project} · ${k.product}` }),
+    el("div", { textContent: k.vulnerability_name }));
+}
+
+// The browser's calendar: due dates and "since" count in the reader's own time zone.
+const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+async function loadDigest(since) {
+  const params = new URLSearchParams({ today: localDay(new Date()), tz: zone });
+  if (since) params.set("since", since);
+  const res = await fetch(`/api/digest?${params}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const d = await res.json();
+  document.getElementById("since-clear").hidden = !since;
+
+  // What "since" means, in words: a chosen date, or the ingest run before the one shown.
+  // The run shown is the latest that changed anything; re-runs with the same catalog are skipped.
+  const prev = d.previous_run, run = d.run, last = d.last_run;
+  const sinceText = since ? shortDate(since) : prev ? `the previous ingest (${when(prev.started_at)})` : "the last ingest";
+
+  // New and delisted KEV entries.
+  const newBox = document.getElementById("new-kev");
+  if (!d.tracking && !since) {
+    newBox.replaceChildren(muted("No ingest run recorded yet. Run make ingest: the first run records the catalog as it stands, and later runs list what is new."));
+  } else if (!since && run.baseline) {
+    newBox.replaceChildren(muted(`Tracking started ${when(run.started_at)} with ${fmt.format(run.kev_count)} entries. New ones show up here after the next ingest, or pick a date above.`));
+  } else if (d.new_kev.length === 0) {
+    newBox.replaceChildren(muted(`No new KEV entries since ${sinceText}.`));
+  } else {
+    const more = d.new_kev_total - d.new_kev.length;
+    newBox.replaceChildren(el("ul", {}, ...d.new_kev.map((k) => kevItem(k, epssText(k)))),
+      more > 0 ? muted(`and ${fmt.format(more)} more`) : null);
+  }
+  if (!since && run && last && last.id !== run.id) newBox.prepend(el("p", { className: "fine",
+    textContent: `From the ingest of ${when(run.started_at)}. The latest ingest (${when(last.started_at)}) found no changes.` }));
+  if (last && last.delistings_skipped) newBox.prepend(el("p", { className: "warn",
+    textContent: `The latest KEV catalog had ${fmt.format(last.kev_count)} entries, far fewer than before, so delistings were not recorded. The download may be broken.` }));
+  if (d.delisted.length) newBox.append(
+    el("h3", { textContent: `Delisted (${d.delisted.length})`, style: "margin-top: 12px" }),
+    el("p", { className: "fine", textContent: "In an earlier catalog, missing from the latest one." }),
+    el("ul", {}, ...d.delisted.map((k) => el("li", {},
+      el("div", { className: "row" }, cveLink(k.cve_id), el("span", { className: "right", textContent: when(k.delisted_at) })),
+      el("div", { className: "what", textContent: `${k.vendor_project} · ${k.product}` }),
+      el("div", { textContent: k.vulnerability_name })))));
+  document.getElementById("new-title").textContent = `New in KEV${d.new_kev_total ? ` (${fmt.format(d.new_kev_total)})` : ""}`;
+
+  // EPSS jumps: the latest stored 1-day risers.
+  const j = d.epss_jumps, jumps = document.getElementById("jumps");
+  if (!j) {
+    document.getElementById("jumps-range").textContent = "";
+    jumps.replaceChildren(muted("No 1-day movers stored yet. Run make movers after the ingest."));
+  } else {
+    document.getElementById("jumps-range").textContent = `· ${shortDate(j.from)} → ${shortDate(j.to)}`;
+    jumps.replaceChildren(
+      ...j.warnings.map((w) => el("p", { className: "warn", textContent: w })),
+      j.risers.length ? el("ul", {}, ...j.risers.map((r) => el("li", {}, el("div", { className: "row" },
+        cveLink(r.cve_id), r.in_kev ? el("span", { className: "badge", textContent: "KEV" }) : null,
+        el("span", { className: "right", textContent: `${pct(r.was)}% → ${pct(r.now)}%` })))))
+        : muted("No risers that day."));
+  }
+
+  // Due dates coming up, and how many have passed.
+  const due = d.due_soon, dueBox = document.getElementById("due");
+  document.getElementById("due-days").textContent = due.days;
+  const dueIn = (k) => { const n = daysBetween(parseDay(due.today), parseDay(k.due_date)); return n === 0 ? "due today" : `in ${n}d · ${shortDate(k.due_date)}`; };
+  dueBox.replaceChildren(
+    due.entries.length ? el("ul", {}, ...due.entries.map((k) => kevItem(k, dueIn(k)))) : muted(`Nothing due in the next ${due.days} days.`),
+    el("p", { style: "margin: 12px 0 0" }, el("span", { className: "big", textContent: fmt.format(due.overdue) }),
+      el("span", { className: "muted", textContent: " entries are past their federal due date" })));
+
+  // One line for the folded panel.
+  const parts = [];
+  if (d.tracking || since) parts.push(`${d.new_kev_total} new in KEV`);
+  if (d.delisted.length) parts.push(`${d.delisted.length} delisted`);
+  if (j) parts.push(`${j.risers.length} EPSS risers`);
+  parts.push(`${due.entries.length} due in ${due.days} days`);
+  document.getElementById("digest-summary").textContent =
+    `${parts.join(" · ")}${since || (run && !run.baseline) ? ` · since ${sinceText}` : ""}`;
+}
+
+const sinceEl = document.getElementById("since");
+sinceEl.max = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+const showDigest = (since) => loadDigest(since).catch((err) => {
+  document.getElementById("digest-summary").textContent = `Could not load (${err.message}).`;
+});
+document.getElementById("digest-since").addEventListener("submit", (e) => { e.preventDefault(); showDigest(sinceEl.value || null); });
+document.getElementById("since-clear").addEventListener("click", () => { sinceEl.value = ""; showDigest(null); });
+showDigest(null);
 
 loadStats().catch((err) => {
   document.getElementById("reading").replaceChildren(el("p", { className: "muted", textContent: `The stars are unavailable (${err.message}).` }));

@@ -5,9 +5,12 @@
 
 import json
 import os
+import re
 import urllib.error
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
@@ -117,6 +120,43 @@ def kev_stats():
     """Headline numbers and horoscope data for the dashboard."""
     with pool.connection(timeout=10) as conn:
         return dashboard.stats(conn)
+
+
+def parse_day(value, name):
+    """A YYYY-MM-DD query parameter as a date, or 400. fromisoformat alone also takes
+    "20261201" and week dates; ask for one plain format."""
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError
+        return date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(400, f"{name} must be a date, YYYY-MM-DD")
+
+
+@app.get("/api/digest")
+def digest(since: str | None = None, today: str | None = None, tz: str = "UTC"):
+    """What changed: new and delisted KEV entries from the latest ingest run that changed
+    anything (or since `since`, YYYY-MM-DD), the latest 1-day EPSS risers, and KEV due dates
+    coming up. `today` and `tz` (an IANA zone, e.g. Europe/Paris) set the caller's calendar;
+    by default the server's date and UTC. The dashboard sends the browser's."""
+    try:
+        ZoneInfo(tz)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise HTTPException(400, "tz must be an IANA time zone, e.g. UTC or America/New_York")
+    server_today = date.today()
+    today_date = server_today
+    if today is not None:
+        today_date = parse_day(today, "today")
+        # Time zones put a caller at most a day either side of the server.
+        if abs((today_date - server_today).days) > 1:
+            raise HTTPException(400, "today is more than a day away from the server's date")
+    since_date = None
+    if since is not None:
+        since_date = parse_day(since, "since")
+        if since_date > today_date:
+            raise HTTPException(400, "since is in the future")
+    with pool.connection(timeout=10) as conn:
+        return dashboard.digest(conn, since_date, today_date, tz)
 
 
 @app.get("/epss", include_in_schema=False)

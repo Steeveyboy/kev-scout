@@ -54,3 +54,15 @@ def expected_priority(rows, limit, **filters):
         )
     )
     return len(hits), hits[:limit]
+
+
+def diff_kev(old_catalog, new_catalog):
+    """(added, removed) CVE IDs between two KEV snapshots, each sorted.
+
+    The catalogs are CISA's JSON (a dict with "vulnerabilities"). Checked against
+    what scripts/ingest.py records in kev_seen, which compares the database's
+    memory of earlier runs, not two files.
+    """
+    old = {v["cveID"] for v in old_catalog["vulnerabilities"]}
+    new = {v["cveID"] for v in new_catalog["vulnerabilities"]}
+    return sorted(new - old), sorted(old - new)
