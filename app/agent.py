@@ -186,15 +186,15 @@ def last_event_data(events):
     return events[-1][1] if events else {}
 
 
-@traceable(run_type="chain", name="kev-scout", process_inputs=without_conn, reduce_fn=last_event_data)
-def ask_events(conn, question, tools=TOOLS, functions=TOOL_FUNCTIONS, prompt=None, max_steps=MAX_STEPS):
+def agent_loop(conn, question, tools=TOOLS, functions=TOOL_FUNCTIONS, prompt=None, max_steps=MAX_STEPS):
     """Run the agent loop, yielding (event, data) as it goes.
 
     Events: tool_call, tool_result, token (the answer text), done.
 
     The defaults are the /ask agent. Another agent (app/analyst.py) passes its own
     tool definitions, the functions behind them, a system prompt (a string; None
-    means /ask's system_prompt(conn)) and a step budget.
+    means /ask's system_prompt(conn)) and a step budget, and wraps this loop in its
+    own trace name. Call ask_events for /ask.
     """
     messages = [
         {"role": "system", "content": system_prompt(conn) if prompt is None else prompt},
@@ -244,6 +244,11 @@ def ask_events(conn, question, tools=TOOLS, functions=TOOL_FUNCTIONS, prompt=Non
     answer = "Stopped: too many tool calls without an answer."
     yield "token", {"text": answer}
     yield "done", {"answer": answer, "tool_calls": trace}
+
+
+# /ask's loop, traced as "kev-scout". The analyst traces the same loop under its own name.
+ask_events = traceable(run_type="chain", name="kev-scout", process_inputs=without_conn,
+                       reduce_fn=last_event_data)(agent_loop)
 
 
 def ask(conn, question):

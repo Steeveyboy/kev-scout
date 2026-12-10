@@ -101,6 +101,21 @@ def index_events(conn, date, index="kev"):
     gap = (day - prev).days if prev else None
     first_split = conn.execute("SELECT min(event_date) FROM index_events WHERE kind = 'split'").fetchone()[0]
 
+    if row["halted"]:
+        move_meaning = (f"no move: {day} is a halted day, so the level is carried from {row['prev_date']}, "
+                        "not computed")
+    elif gap is None:
+        move_meaning = "no move: the index starts on this day"
+    elif skipped:
+        move_meaning = (f"this move covers {gap} days of change, {row['prev_date']} to {day}: it is the first day "
+                        f"after the halt ({skipped[0]} to {skipped[-1]}), compared with the last day before it. "
+                        "It is not a weekly point")
+    elif gap > 1:
+        move_meaning = (f"this move covers {gap} days of change, {row['prev_date']} to {day}: history this old is "
+                        "kept one day a week, so this point is a week of EPSS changes, not one day's")
+    else:
+        move_meaning = f"this move covers 1 day of change, {row['prev_date']} to {day}"
+
     events = []
     for e in _events(conn, "WHERE index_id = %s AND event_date = %s", (index, day)):
         if e["kind"] == "halt":
@@ -117,6 +132,9 @@ def index_events(conn, date, index="kev"):
         "halted": row["halted"], "split": row["split"],
         "resumed_after_halt": bool(skipped) and not row["halted"],
         "halt_days_skipped": skipped,
+        "halted_days": len(skipped),
+        "move_spans_days": gap,
+        "move_meaning": move_meaning,
         "weekly_point": bool(gap and gap > 1 and not skipped),
         "monthly_rescoring_window": bool(first_split and day > first_split and day.day in RESCORING_DAYS
                                          and not row["halted"]),
@@ -131,8 +149,12 @@ def index_events(conn, date, index="kev"):
 
 
 def kev_added(conn, date, since=None):
-    """KEV entries added on `date`, or, with `since`, added after `since` and up to
-    `date` (for a move measured over several days): vendor, product, ransomware use, sector."""
+    """KEV entries added on `date` (or, with `since`, added after `since` and up to `date`),
+    plus any entry that joined the KEV Blue Chip at `date`'s close though added earlier.
+    Each row says when it joins the index: an entry joins on the first computed day that
+    EPSS scores it, so it can join later than it was added, or not yet (joins_index_on
+    null). The day's addition count is index_events'; the counts here split these rows
+    by when they join."""
     day, err = _day(date)
     if err:
         return err
@@ -143,19 +165,29 @@ def kev_added(conn, date, since=None):
             return err
     rows = conn.execute(
         """
-        SELECT cve_id, vendor_project, product, vulnerability_name, date_added, ransomware_use
-        FROM kev WHERE date_added > %s AND date_added <= %s
-        ORDER BY date_added, cve_id
+        SELECT k.cve_id, k.vendor_project, k.product, k.vulnerability_name, k.date_added, k.ransomware_use, j.joined
+        FROM kev k
+        LEFT JOIN (SELECT cve_id, min(effective_from) AS joined FROM index_constituents
+                   WHERE index_id = 'kev' GROUP BY cve_id) j USING (cve_id)
+        WHERE (k.date_added > %(start)s AND k.date_added <= %(day)s) OR j.joined = %(day)s
+        ORDER BY k.date_added, k.cve_id
         """,
-        (start, day),
+        {"start": start, "day": day},
     ).fetchall()
+    results = [
+        {"cve_id": c, "vendor_project": v, "product": p, "vulnerability_name": n,
+         "date_added": d.isoformat(), "ransomware": r == "Known", "sector": SECTORS[sector_of(v, p)],
+         "joins_index_on": j.isoformat() if j else None, "joined_on_this_day": j == day}
+        for c, v, p, n, d, r, j in rows
+    ]
     return {
-        "added_after": start.isoformat(), "added_through": day.isoformat(), "count": len(rows),
-        "results": [
-            {"cve_id": c, "vendor_project": v, "product": p, "vulnerability_name": n,
-             "date_added": d.isoformat(), "ransomware": r == "Known", "sector": SECTORS[sector_of(v, p)]}
-            for c, v, p, n, d, r in rows
-        ],
+        "added_after": start.isoformat(), "added_through": day.isoformat(),
+        "joined_on_this_day": sum(1 for r in rows if r[6] == day),
+        "joined_earlier": sum(1 for r in rows if r[6] is not None and r[6] < day),
+        "joins_later": sum(1 for r in rows if r[6] is None or r[6] > day),
+        "note": "joins_index_on: the day the entry joined the KEV Blue Chip (null: not yet, no EPSS score). "
+                "The number of IPOs on this day is index_events' addition count.",
+        "results": results,
     }
 
 

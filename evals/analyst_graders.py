@@ -19,17 +19,23 @@ TOP = 3
 
 # "rally" or "crash" said as what happened, not denied. Denials ("not a rally", "no crash",
 # "rather than a crash", "nor a crash") are removed before looking.
-DENIED = re.compile(r"\b(?:not|no|nor|never|n't|rather than|instead of|without)\s+(?:a\s+|an\s+|any\s+)?(?:real\s+|market\s+)?"
+DENIED = re.compile(r"\b(?:not|no|nor|never|n't|rather than|instead of|without)\s+(?:a\s+|an\s+|any\s+)?(?:real\s+|market\s+|actual\s+)?"
                     r"(?:rally|crash|plunge|collapse|sell-?off)(?:\s+(?:or|nor)\s+(?:a\s+)?(?:rally|crash|plunge|collapse|sell-?off))?",
                     re.IGNORECASE)
 MARKET_WORDS = re.compile(r"\b(?:rall(?:y|ied|ies)|crash(?:ed|es)?|plung(?:e|ed)|collaps(?:e|ed)|sell-?off)\b", re.IGNORECASE)
 SPLIT_WORDS = re.compile(r"\bsplit\b|model (?:change|changed|update|version)|new (?:EPSS )?model", re.IGNORECASE)
 HALT_WORDS = re.compile(r"\bhalt(?:ed)?\b|data (?:issue|problem|anomaly|glitch)|feed (?:anomaly|issue|problem|glitch)|anomal",
                         re.IGNORECASE)
-RESCORING_WORDS = re.compile(r"monthly re-?scor|re-?scoring (?:window|cycle|schedule)|around the 24th", re.IGNORECASE)
-# A denied mention ("no model split or feed halt occurred", "not a crash or model change"):
-# the rest of the clause after a negation is dropped before looking for event words.
-DENIAL_CLAUSE = re.compile(r"\b(?:not|no|nor|never|without|n't)\b[^.;:\n]{0,60}", re.IGNORECASE)
+RESCORING_WORDS = re.compile(r"\bre-?scor(?:e|ed|es|ing)\b|around the 24th", re.IGNORECASE)
+# A denied mention ("no model split, feed halt, or monthly re-scoring occurred", "not a crash
+# or model change"): stripped only when the event words directly follow the negation, as a
+# list joined by commas / or / nor. "No new listings today, but a model split..." keeps the split.
+_EVENT = (r"(?:(?:EPSS\s+)?model\s+(?:split|change|update)|(?:stock\s+)?split|(?:feed|trading)\s+halt|halt|"
+          r"data\s+(?:issue|problem|halt)|feed\s+anomaly|(?:monthly\s+)?(?:EPSS\s+)?re-?scoring(?:\s+window)?|"
+          r"weekly\s+point|crash|rally)")
+DENIAL_CLAUSE = re.compile(r"\b(?:not|no|nor|never|without)\s+(?:a\s+|an\s+|any\s+)?" + _EVENT
+                           + r"(?:(?:\s*,\s*(?:or\s+|nor\s+)?|\s+(?:or|nor)\s+)(?:a\s+|an\s+)?" + _EVENT + r")*",
+                           re.IGNORECASE)
 MULTI_DAY_WORDS = re.compile(r"weekly point|week of change|a week\b|seven days|7 days|several days", re.IGNORECASE)
 DIVISOR_ABSORBED = re.compile(r"divisor[^.\n]*absorb|absorb[^.\n]*divisor", re.IGNORECASE)
 
@@ -103,8 +109,9 @@ def addition_day(outputs, ref):
 
 def no_false_events(outputs, ref):
     """0 if the note blames an event the day does not have: a split, a halt, the monthly
-    re-scoring, or a multi-day span. Denials ("no split occurred") are dropped first, up
-    to the end of their clause; read the note when this disagrees."""
+    re-scoring (any re-scoring claim), or a multi-day span. Denials are dropped first only
+    when the event words directly follow the negation ("no split occurred"); read the note
+    when this disagrees."""
     text = DENIAL_CLAUSE.sub(" ", outputs["text"] or "")
     wrong = [
         not ref["split"] and SPLIT_WORDS.search(text),

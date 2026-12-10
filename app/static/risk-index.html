@@ -393,15 +393,16 @@ async function showReport(day) {
 
 // The analyst's note (feature #22): written by scripts/index_report.py on days with a big
 // move or an event, checked in code against the tool results it was written from.
+// The check compares numbers and CVE IDs only, not the prose, and the badge says so.
 const BADGE_TEXT = {
-  checked: "checked",
-  revised: "revised",
-  unverified: "unverified",
+  checked: "numbers checked",
+  revised: "numbers checked after a rewrite",
+  unverified: "numbers unverified",
 };
 const BADGE_TITLE = {
-  checked: "Every CVE ID and number in the note was found in the tool results.",
-  revised: "The first draft failed the check; the rewrite passed.",
-  unverified: "The rewrite still failed the check; the failed items are marked [unverified].",
+  checked: "Every CVE ID and number in the note was found in the tool results. The wording is not checked.",
+  revised: "The first draft had numbers or CVE IDs not in the tool results; the rewrite passed. The wording is not checked.",
+  unverified: "The rewrite still had numbers or CVE IDs not in the tool results; they are marked [unverified].",
 };
 function noteText(text) {
   // Plain text: drop markdown bold markers, link CVE IDs, highlight [unverified].
@@ -420,7 +421,7 @@ function showAnalyst(a) {
     `Written by ${a.model} with ${a.tools.length} tool call${a.tools.length === 1 ? "" : "s"}; picked for: ${(a.reasons || []).join("; ")}.`,
     `Check: ${c.numbers_checked} number${c.numbers_checked === 1 ? "" : "s"} and every CVE ID compared with the tool results` +
       (failed ? `, ${failed} not found there.` : ", all found."),
-    "The templated report above is computed; this note is written by a model.",
+    "The wording is not checked: the templated report above is computed, this note is written by a model.",
   ];
   box.replaceChildren(
     el("span", { className: "kicker" }, "Analyst note",

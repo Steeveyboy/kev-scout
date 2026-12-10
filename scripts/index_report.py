@@ -8,6 +8,8 @@ scripts/ingest.py; ingest only creates the table.
 A day is picked when:
   - |move| is more than 2 standard deviations of the previous 30 computed days' moves
     (needs at least 10 of them; split and halted days are left out of the 30), or
+    Every move is first divided by sqrt(days it spans): a weekly point (thinned history)
+    or the day after the halt is several days of change, and is compared per day.
   - it has an event: a split, the first day after a halt, many IPOs (MANY_IPOS or more
     KEV listings joining), or a rebalance.
 Quiet days keep the templated report.
@@ -22,6 +24,7 @@ Re-running a day replaces its note. Each day commits on its own, so it can be st
 
 import argparse
 import json
+import math
 import os
 import statistics
 import sys
@@ -44,7 +47,7 @@ def candidate_days(conn, index):
     """[(day, move_pct, reasons)] for every computed day of `index` that is worth a note."""
     rows = conn.execute(
         """
-        SELECT d.score_date, d.level, p.level, d.halted, d.split
+        SELECT d.score_date, d.level, p.level, d.halted, d.split, d.score_date - d.prev_date
         FROM index_daily d LEFT JOIN index_daily p ON p.index_id = d.index_id AND p.score_date = d.prev_date
         WHERE d.index_id = %s ORDER BY d.score_date
         """,
@@ -57,17 +60,18 @@ def candidate_days(conn, index):
         events.setdefault(day, {})[kind] = n
 
     picked, history, prev_halted = [], [], False
-    for day, level, prev_level, halted, split in rows:
+    for day, level, prev_level, halted, split, span in rows:
         if halted:
             prev_halted = True
             continue
         move = (level / prev_level - 1) * 100 if prev_level else None
+        scaled = move / math.sqrt(span) if move is not None and span else None  # per-day-equivalent move
         reasons = []
-        if move is not None and not split and len(history) >= MIN_WINDOW:
-            window = history[-WINDOW:]
-            sigma = statistics.pstdev(window)
-            if sigma and abs(move) > SIGMAS * sigma:
-                reasons.append(f"move {move:+.2f}% > {SIGMAS} sigma ({sigma:.2f}%)")
+        if scaled is not None and not split and len(history) >= MIN_WINDOW:
+            sigma = statistics.pstdev(history[-WINDOW:])
+            if sigma and abs(scaled) > SIGMAS * sigma:
+                per = f" over {span} days ({scaled:+.2f}%/sqrt(day))" if span > 1 else ""
+                reasons.append(f"move {move:+.2f}%{per} > {SIGMAS} sigma ({sigma:.2f}%)")
         ev = events.get(day, {})
         if split:
             reasons.append("split")
@@ -79,8 +83,8 @@ def candidate_days(conn, index):
             reasons.append("rebalance")
         if reasons:
             picked.append((day, move, reasons))
-        if move is not None and not split:
-            history.append(move)
+        if scaled is not None and not split:
+            history.append(scaled)
         prev_halted = False
     return picked
 
@@ -147,8 +151,11 @@ def main():
             if result is None:
                 print(f"{d}  no index value for that day")
                 continue
-            store(conn, result, reasons)
             c = result["check"]
+            if c["status"] == "empty":
+                print(f"{d}  no note: the model gave no text in either pass (nothing stored)")
+                continue
+            store(conn, result, reasons)
             print(f"{d}  {c['status']:<10} {len(result['tool_calls'])} tool calls, "
                   f"{c['numbers_checked']} numbers checked, {time.monotonic() - t:.0f}s  ({'; '.join(reasons)})")
 

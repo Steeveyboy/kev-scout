@@ -172,3 +172,16 @@ def expected_kev_events(days, kev_added, scores, halt_days):
         basket |= joining
         prev_model = model
     return out
+
+
+def expected_kev_join_days(days, kev_added, scores, halt_days):
+    """{cve_id: the day it joins the KEV Blue Chip}: the first computed (unhalted, scored)
+    day on or after its date_added on which EPSS scores it, base day included."""
+    joined = {}
+    for d, _ in days:
+        if d in halt_days or d not in scores:
+            continue
+        for c, added in kev_added.items():
+            if c not in joined and added <= d and c in scores[d]:
+                joined[c] = d
+    return joined

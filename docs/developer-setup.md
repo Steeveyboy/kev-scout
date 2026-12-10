@@ -158,7 +158,7 @@ SELECT * FROM index_events WHERE index_id = 'kev' AND kind <> 'addition' ORDER B
 
 #### Analyst notes ("Why did the index move?", feature #22)
 
-On days the KEV Blue Chip moves more than usual (more than 2 standard deviations of the previous 30 computed days' moves) or has an event (split, first day after a halt, 10 or more IPOs, rebalance), an LLM agent (`app/analyst.py`) explains the move from deterministic tools (`app/index_tools.py`) and the note is checked in code (`app/check.py`: every CVE ID and number must be in the tool results). It calls the chat model, so it is a separate script, not part of `ingest.py`; run it after `make index`:
+On days the KEV Blue Chip moves more than usual (more than 2 standard deviations of the previous 30 computed days' moves, each divided by the square root of the days it spans, so weekly points compare per day) or has an event (split, first day after a halt, 10 or more IPOs, rebalance), an LLM agent (`app/analyst.py`) explains the move from deterministic tools (`app/index_tools.py`) and the note is checked in code (`app/check.py`: every CVE ID and number must be in the tool results). It calls the chat model, so it is a separate script, not part of `ingest.py`; run it after `make index`:
 
 ```bash
 uv run --env-file .env scripts/index_report.py --dry-run                 # which days, and why; no model calls
@@ -168,7 +168,7 @@ uv run --env-file .env scripts/index_report.py --limit 5                 # the 5
 uv run --env-file .env python -m app.analyst 2026-12-01                  # one note, printed, not stored
 ```
 
-Notes go to `index_reports` (one row per index and day; re-running a day replaces it). `/index` shows the note under the templated report as "Analyst note" with a badge: **checked** (the first draft passed), **revised** (it failed, was rewritten once, and passed) or **unverified** (the rewrite failed too; failed items are marked `[unverified]` in the text). `/api/index/report?day=...` returns it as `analyst` (null when there is none), and `/index?day=YYYY-MM-DD` opens that day.
+Notes go to `index_reports` (one row per index and day; re-running a day replaces it). `/index` shows the note under the templated report as "Analyst note" with a badge: **numbers checked** (the first draft passed), **numbers checked after a rewrite** (it failed, was rewritten once, and passed) or **numbers unverified** (the rewrite failed too; failed items are marked `[unverified]` in the text). The check reads each number as a kind of claim (EPSS score, index points, percent, count of listings or days) and matches it against tool-result fields of that kind; it does not check the wording. A day where the model gives no text in either pass is not stored. `/api/index/report?day=...` returns it as `analyst` (null when there is none), and `/index?day=YYYY-MM-DD` opens that day.
 
 ```sql
 SELECT score_date, check_result->>'status', revised, model, reasons FROM index_reports ORDER BY score_date;

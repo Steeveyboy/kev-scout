@@ -15,7 +15,8 @@ import pytest
 from app.dashboard import cve_detail
 from app.index_tools import get_cve, index_attribution, index_events, kev_added
 from app.risk_index import HALT_DAYS
-from oracle import expected_kev_added, expected_kev_events, expected_kev_levels, load_index_inputs, load_rows
+from oracle import (expected_kev_added, expected_kev_events, expected_kev_join_days, expected_kev_levels,
+                    load_index_inputs, load_rows)
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("DATABASE_URL"), reason="DATABASE_URL is not set"
@@ -68,7 +69,10 @@ def test_index_events_trap_days(conn):
     resumed = index_events(conn, "2026-12-01")
     assert resumed["resumed_after_halt"] and not resumed["halted"]
     assert resumed["halt_days_skipped"] == sorted(h.isoformat() for h in HALT_DAYS)
-    assert not resumed["weekly_point"]
+    assert not resumed["weekly_point"] and resumed["move_spans_days"] == 7 and resumed["halted_days"] == 6
+    assert "after the halt" in resumed["move_meaning"] and "not a weekly point" in resumed["move_meaning"]
+    assert split["move_spans_days"] == 7 and "week" in split["move_meaning"]
+    assert index_events(conn, "2026-09-24")["move_meaning"].startswith("this move covers 1 day")
     halted = index_events(conn, "2026-11-26")
     assert halted["halted"] and not halted["resumed_after_halt"]
     assert index_events(conn, "2026-09-24")["monthly_rescoring_window"]
@@ -112,12 +116,30 @@ def test_index_attribution_split_and_halt(conn):
 
 @pytest.mark.parametrize("day,since", [("2026-12-01", None), ("2026-12-01", "2026-11-24"),
                                        ("2026-09-09", None), ("2026-06-15", "2026-06-08"), ("2026-01-03", None)])
-def test_kev_added_matches_oracle(conn, day, since):
+def test_kev_added_matches_oracle(conn, inputs, day, since):
     got = kev_added(conn, day, since=since)
-    exp = expected_kev_added(load_rows(conn), date.fromisoformat(day), date.fromisoformat(since) if since else None)
-    assert got["count"] == len(exp)
+    d, s = date.fromisoformat(day), date.fromisoformat(since) if since else None
+    joins = expected_kev_join_days(*inputs, halt_days=HALT_DAYS)
+    in_window = expected_kev_added(load_rows(conn), d, s)
+    ids = {r["cve_id"] for r in in_window}
+    joined_today = sorted((r for r in load_rows(conn) if joins.get(r["cve_id"]) == d and r["cve_id"] not in ids),
+                          key=lambda r: (r["date_added"], r["cve_id"]))
+    exp = sorted(in_window + joined_today, key=lambda r: (r["date_added"], r["cve_id"]))
     assert [(r["cve_id"], r["vendor_project"], r["product"], r["ransomware"]) for r in got["results"]] == [
         (r["cve_id"], r["vendor_project"], r["product"], r["ransomware_use"] == "Known") for r in exp]
+    for r in got["results"]:
+        j = joins.get(r["cve_id"])
+        assert r["joins_index_on"] == (j.isoformat() if j else None), r["cve_id"]
+    assert got["joined_on_this_day"] == sum(1 for r in exp if joins.get(r["cve_id"]) == d)
+    assert got["joined_on_this_day"] + got["joined_earlier"] + got["joins_later"] == len(exp)
+
+
+def test_kev_added_0615_late_joiner(conn):
+    """CVE-2026-20262 was added on 2026-06-15 but had no EPSS score until later: it joins 06-22."""
+    got = kev_added(conn, "2026-06-15", since="2026-06-08")
+    late = {r["cve_id"]: r for r in got["results"]}["CVE-2026-20262"]
+    assert late["joins_index_on"] == "2026-06-22" and not late["joined_on_this_day"]
+    assert got["joined_on_this_day"] == index_events(conn, "2026-06-15")["events"][0]["count"] == 6
 
 
 def test_kev_added_bad_date(conn):
