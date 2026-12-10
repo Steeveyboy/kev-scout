@@ -25,7 +25,8 @@ every shift would mean storing nearly every row.
 # Get both parameters from day_state_params(). The baseline is passed as a value,
 # not a subquery, so the planner knows how much it reads and picks the primary key
 # read backwards (cve_id DESC: it includes epss and percentile): an index-only scan
-# with no sort, 0.4 s for 420k CVEs instead of 4-9 s with a sort on disk.
+# with no sort: about 0.7 s for 420k CVEs (1.1 s fetched) instead of 4-9 s sorting on
+# disk. For early days the planner may still choose a sort (about 1.2 s).
 # scripts/ingest.py uses it too, to diff a new day against the day before.
 DAY_STATE = """
 SELECT cve_id, epss, percentile FROM (
@@ -47,7 +48,7 @@ def day_state_params(conn, day):
 
 
 # Above this many CVEs, scores_on() rebuilds the whole day and picks from it: one
-# index scan beats that many separate lookups (150k lookups: 1.6 s; a day: 0.4 s).
+# index scan beats that many separate lookups (150k: ~1.6 s as lookups, ~1.2 s this way).
 WHOLE_DAY_ABOVE = 20_000
 
 # The scored day on or before %(day)s that answers for it (NULL if none).

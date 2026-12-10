@@ -22,7 +22,7 @@ Items marked **Done** are kept so the numbering stays stable.
    - **Option 3, built: store only changes.** `epss_changes (cve_id, score_date)` gets a row when a CVE's `epss` changes, when its percentile has moved 0.01 or more since its last stored row, when it is new, and (epss NULL) when it stops being scored. The first day and each EPSS model change are baselines that store every CVE. `make compact` moves an existing database over (`DRY_RUN=1`, `VERIFY=1`); see `docs/developer-setup.md`.
      - Measured on the thinned 2026 copy (125 scored days, 47.0M CVE-days): **3.85M rows, 459 MB** with its index, against 11 GB for `epss_history` (6.8 GB table + 4.6 GB index). Compacting took 5 minutes; verifying every day 2 minutes: same CVEs, identical `epss` and percentiles within 0.01 on all 125 days.
      - The percentile is why it is not smaller. It is a rank, so it moves for ~99% of CVEs every day; storing every move stores 46.9M rows, the same as before. Storing on `epss` changes alone gave 2.57M rows (294 MB) but let the carried percentile drift up to 0.106; the 0.01 step costs 1.3M rows and bounds it.
-     - Reads (old storage -> new): a whole day 0.46 s -> ~0.4-0.9 s; ~1,800 KEV CVEs on one day 17 ms -> 20 ms; one CVE's history 1.6 ms -> 0.4 ms (and 125 points -> its change points).
+     - Reads through `app/epss_history.py` (old storage -> new): a whole day 0.46 s -> 1.2-1.5 s; ~1,800 KEV CVEs on one day 17 ms -> 20 ms (all 125 scored days: 2.5 s); 150k CVEs on one day 1.3 s; one CVE's history 1.6 ms -> 0.4 ms (125 points -> its ~6-14 change points). `make movers` 2 s -> 5 s.
 7. **"What changed" digest.** After each ingest, list new KEV entries, EPSS jumps, and due dates coming up. Show it on the dashboard or as an endpoint.
 
 ## Evals

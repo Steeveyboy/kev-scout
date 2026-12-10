@@ -100,16 +100,17 @@ def test_history_key_is_cve_then_date(conn):
     assert pk == "PRIMARY KEY (cve_id, score_date) INCLUDE (epss, percentile)"
 
 
-def test_baselines_are_the_first_day_and_model_changes(conn):
-    """A scored day is a baseline exactly when it is the first scored day or its model
-    differs from the scored day before; a baseline stores every CVE scored that day."""
+def test_baselines_include_the_first_day_and_model_changes(conn):
+    """The first scored day and every day whose model differs from the scored day before
+    are baselines (a backfill into the past also makes the day after the loaded day one),
+    and a baseline stores every CVE scored that day."""
     bad = conn.execute(
         """
         SELECT score_date, is_baseline, prev_model, model_version, cves_scored, changes_stored FROM (
             SELECT *, lag(model_version) OVER (ORDER BY score_date) AS prev_model
             FROM epss_history_days WHERE thinned_at IS NULL AND cves_scored > 0
         ) d
-        WHERE is_baseline IS DISTINCT FROM (prev_model IS NULL OR prev_model <> model_version)
+        WHERE ((prev_model IS NULL OR prev_model <> model_version) AND NOT is_baseline)
            OR (is_baseline AND changes_stored < cves_scored)
         """
     ).fetchall()
@@ -139,9 +140,9 @@ def test_rows_on_ordinary_days_are_changes(conn):
 # Days checked against the old table: the first scored day (a baseline), the first
 # scored day after a run of thinned days, the model change, the first of the
 # unthinned daily days, and the latest day.
-def sample_days(conn):
-    days = [d for d in loaded_days(conn) if not d["thinned"]]
-    listed = loaded_days(conn)
+def sample_days(conn, among):
+    listed = [d for d in loaded_days(conn) if d["score_date"] in among or d["thinned"]]
+    days = [d for d in listed if not d["thinned"]]
     after_thinned = next(
         d["score_date"] for d, before in zip(listed[1:], listed) if before["thinned"] and not d["thinned"]
         and d["score_date"] != days[0]["score_date"]
@@ -159,7 +160,9 @@ def test_rebuilt_days_match_the_old_table(conn):
     if not has_table(conn, "epss_history"):
         pytest.skip("epss_history has been dropped: nothing to compare with")
     kev = [c for (c,) in conn.execute("SELECT cve_id FROM kev ORDER BY cve_id")]
-    for day in sample_days(conn):
+    # Only days the old table holds (row_count > 0): days loaded since are not in it.
+    in_old = {d for (d,) in conn.execute("SELECT score_date FROM epss_history_days WHERE row_count > 0")}
+    for day in sample_days(conn, in_old):
         as_of, scores = scores_on(conn, day)
         assert as_of == day
         old = {c: (e, p) for c, e, p in conn.execute(
@@ -172,6 +175,8 @@ def test_rebuilt_days_match_the_old_table(conn):
         assert some == {c: scores[c] for c in kev if c in scores}, day
     for cve in kev[:200]:
         for score_date, epss, percentile in cve_history(conn, cve):
+            if score_date not in in_old:
+                continue
             row = conn.execute(
                 "SELECT epss, percentile FROM epss_history WHERE score_date = %s AND cve_id = %s", (score_date, cve)
             ).fetchone()

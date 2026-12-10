@@ -91,9 +91,10 @@ ALTER TABLE epss_history_days ALTER COLUMN row_count SET DEFAULT 0;
 -- day stays listed so the backfill treats it as done and never loads it again.
 ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS thinned_at timestamptz;
 -- For epss_changes: is_baseline = every CVE stored that day (first day, model
--- change); cves_scored = CVEs with a score that day (NULL for a thinned day);
--- changes_stored = rows in epss_changes for that day, NULL until --epss-compact
--- has moved the day over from epss_history (0 for a thinned day).
+-- change, or the day after a day a backfill loaded into the past); cves_scored =
+-- CVEs with a score that day (NULL for a thinned day); changes_stored = rows in
+-- epss_changes for that day, NULL until --epss-compact has moved the day over from
+-- epss_history (0 for a thinned day).
 ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS is_baseline boolean;
 ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS cves_scored integer;
 ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS changes_stored integer;
@@ -104,7 +105,7 @@ ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS changes_stored integer;
 -- is its latest row on or before X (app/epss_history.py). Keyed by CVE first, so
 -- that lookup is one index range; about 1% of a day's scores change. The key
 -- INCLUDEs the scores, so rebuilding a whole day is one backward index-only scan
--- from the last baseline, with no sort (0.4 s instead of 9 s for 420k CVEs). Work
+-- from the last baseline, with no sort (~0.7 s instead of 9 s for 420k CVEs). Work
 -- by date (replacing one day) reads the table instead: it is small.
 CREATE TABLE IF NOT EXISTS epss_changes (
     cve_id     text NOT NULL,
@@ -265,8 +266,9 @@ def store_day(cur, score_date, model_version, stats=True):
     The day is compared with the scored day before it, rebuilt from epss_changes.
     It is a baseline (every CVE stored) if there is no day before it or the model
     changed. Re-running a day replaces it. If a scored day follows (a backfill into
-    the past), that day's rows are rewritten to be relative to this one, so every
-    day stays a diff against its predecessor. Runs inside the caller's transaction.
+    the past), that day is rewritten as a baseline of what it rebuilt to before, so
+    it and every day after it rebuild exactly as before. Runs inside the caller's
+    transaction.
     Returns (is_baseline, rows stored, CVEs scored)."""
     prev = cur.execute(PREV_DAY, (score_date,)).fetchone()
     nxt = cur.execute(NEXT_DAY, (score_date,)).fetchone()
@@ -303,16 +305,21 @@ def store_day(cur, score_date, model_version, stats=True):
         cur.execute(DAY_STATS.format(source="day_scores"), {"day": score_date, "model": model_version})
 
     if nxt:
-        next_baseline = nxt[1] != model_version
+        # The next day was stored relative to the day before this one, and every later
+        # day relative to it. It must rebuild to exactly what it did, carried
+        # percentiles included, or the days after it would drift past PERCENTILE_STEP.
+        # So it becomes a baseline holding its previous state (plus an epss NULL row
+        # for CVEs this day has and it does not). A backfill that extends history into
+        # the past costs nothing extra: the old first day was a baseline already.
         cur.execute("DELETE FROM epss_changes WHERE score_date = %s", (nxt[0],))
         cur.execute(DAY_DIFF.format(today="next_state", before="day_scores"),
-                    {"day": nxt[0], "baseline": next_baseline, "step": PERCENTILE_STEP})
+                    {"day": nxt[0], "baseline": True, "step": PERCENTILE_STEP})
         next_stored = cur.rowcount
         cur.execute(
-            "UPDATE epss_history_days SET is_baseline = %s, changes_stored = %s WHERE score_date = %s",
-            (next_baseline, next_stored, nxt[0]),
+            "UPDATE epss_history_days SET is_baseline = true, changes_stored = %s WHERE score_date = %s",
+            (next_stored, nxt[0]),
         )
-        print(f"    {nxt[0]} rewritten relative to {score_date}: {next_stored} rows")
+        print(f"    {nxt[0]} rewritten as a baseline after {score_date}: {next_stored} rows")
     return baseline, stored, scored
 
 

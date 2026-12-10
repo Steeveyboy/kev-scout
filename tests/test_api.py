@@ -119,7 +119,10 @@ def test_cve_api_history_is_change_points(client, db):
     assert history[-1]["epss"] == pytest.approx(epss)
     if db.execute("SELECT to_regclass('epss_history')").fetchone()[0] is None:
         return
-    for p in (history[0], history[-1]):  # spot-check values: one primary-key lookup each
+    # Spot-check the first and last points on days the old table holds (one key lookup each).
+    in_old = {d.isoformat() for (d,) in db.execute("SELECT score_date FROM epss_history_days WHERE row_count > 0")}
+    old_points = [p for p in history if p["score_date"] in in_old]
+    for p in (old_points[0], old_points[-1]):
         epss, percentile = db.execute(
             "SELECT epss, percentile FROM epss_history WHERE score_date = %s AND cve_id = %s",
             (p["score_date"], LOG4SHELL),

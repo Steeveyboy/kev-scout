@@ -90,7 +90,7 @@ EPSS_HISTORY_DAYS=30 make backfill     # fewer days
 make backfill EPSS_HISTORY_WEEKS=13    # one day a week: the 13 most recent Mondays
 ```
 
-Downloads go to `data/raw/epss/history/` (~2.8 MB a day) and are skipped if already there. The load skips days already in the database and commits one day at a time, so it is safe to stop and re-run. A day older than days already loaded is fine: the day after it is rewritten to be relative to it. It needs no internet: only `fetch-data.sh` does.
+Downloads go to `data/raw/epss/history/` (~2.8 MB a day) and are skipped if already there. The load skips days already in the database and commits one day at a time, so it is safe to stop and re-run. A day older than days already loaded is fine: the day after it is rewritten as a full copy (a baseline), so it and every later day read back exactly as before. It needs no internet: only `fetch-data.sh` does.
 
 To free the disk as it goes, delete each file once its day is in the database:
 
@@ -101,11 +101,11 @@ uv run --env-file .env scripts/ingest.py --epss-backfill --delete-loaded   # fil
 
 Files are deleted only after their day commits; a day that fails to load keeps its file. The next `make backfill` downloads deleted days again (fetch cannot see the database), and the load skips and deletes them, so leave `DELETE_LOADED` off if you re-run often.
 
-Size: SIZE_NOTE
+Size: a baseline day is ~400k rows; an ordinary day stores ~4-8k rows (a week apart, ~25-45k). Measured on 2026 (125 scored days, 47M CVE-days): 3.85M rows, 459 MB with its index, where the old one-row-per-CVE-per-day table took 11 GB.
 
 Each ingest and backfill also writes one row of summary numbers per day to `epss_history_stats`, which the EPSS trends page (`/epss`) reads.
 
-The page's biggest risers and fallers come from `epss_movers`, which a separate step fills. Run it daily, after the ingest (MOVERS_SHORT):
+The page's biggest risers and fallers come from `epss_movers`, which a separate step fills. Run it daily, after the ingest (about 5 seconds):
 
 ```bash
 make movers        # or: uv run --env-file .env scripts/ingest.py --epss-movers
@@ -120,7 +120,7 @@ make compact DRY_RUN=1        # how many days and rows would be copied; writes n
 make compact VERIFY=1         # copy day by day (resumable), then check every day against epss_history
 ```
 
-`make compact` copies oldest day first, one transaction per day, and skips days already copied, so it can be stopped and re-run. It only reads `epss_history`. `VERIFY=1` rebuilds every day from `epss_changes` and compares it with `epss_history`: the same CVEs and identical EPSS scores, or it exits with an error naming the day. COMPACT_TIMING
+`make compact` copies oldest day first, one transaction per day, and skips days already copied, so it can be stopped and re-run. It only reads `epss_history`. `VERIFY=1` rebuilds every day from `epss_changes` and compares it with `epss_history`: the same CVEs and identical EPSS scores, or it exits with an error naming the day. On the thinned 2026 copy (125 scored days) compacting took 5 minutes and verifying 2-3 minutes; a database with every day of the year loaded has about 2.7 times as many scored days, so expect roughly 15 and 8 minutes.
 
 The percentile is the one exception: it is a rank, and shifts slightly for nearly every CVE every day, so a row is stored for it only once it has moved 0.01 or more since the CVE's last stored row. Between stored rows the percentile is within 0.01 of the published one; verify checks that too.
 

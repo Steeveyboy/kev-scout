@@ -250,7 +250,7 @@ function drawStorage(st) {
     `Storage: the history behind these numbers covers ${fmt.format(st.cve_days)} CVE-days (${st.days} scored days) ` +
     `but stores ${fmt.format(st.rows_stored)} rows (${share < 1 ? share.toFixed(2) : share.toFixed(1)}%): ` +
     `a row only when a CVE's score changes, plus every CVE on ${st.baselines} baseline ` +
-    `${st.baselines === 1 ? "day" : "days"} (the first day and each EPSS model change).`;
+    `${st.baselines === 1 ? "day" : "days"} (the first day, each EPSS model change, and any day a backfill loaded a day just before).`;
 }
 
 // --- Tiles: latest day, and the change from the day closest to 30 days before ---------
