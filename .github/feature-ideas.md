@@ -93,7 +93,10 @@ Items marked **Done** are kept so the numbering stays stable.
 
 20. **Cyber risk index.** A daily "market index" for vulnerability risk, with sectors, breadth, a fear gauge and a satirical market report, built on `epss_history_stats`. Plan in `.github/risk-index-plan.md`.
     - **Done (plan steps 1–3, v1 price-weighted):** `/index` (`app/static/risk-index.html`), `/api/index/overview`, `/api/index/report`, `/api/index/attribution`. Computed by `make index` (`scripts/ingest.py --index`) into `index_constituents`, `index_daily`, `index_events`; read side, sector map and report template in `app/risk_index.py`. KEV Blue Chip, Broad Market (EPSS ≥ 1%, quarterly rebalance), Magnificent One (Microsoft), eight sector indexes, breadth, fear gauge, templated daily report. Checked against `tests/oracle.py` in `tests/test_index.py`.
+    - **Components drill-down:** click a sector card, or the KEV Blue Chip, Broad Market or Magnificent One tile, to list its members on the selected day (`/index?components=<id>&day=`; `/api/index/components?index=&day=&sort=contribution|epss&limit=`).
+    - **Headlines** name only what the day's facts show (move, top contributor, leading sector, IPOs, split, halt, rebalance, re-scoring window); a test checks every day's headline against its facts.
     - **Next:** plan step 4 (NVD → v2 cap-weighted). #22 can use `attribution()` as its `index_attribution` tool.
+23. **Index or real probability toggle on /index.** Switch the charts between the index level and the quantity under it: Σ EPSS of the basket, the expected number of constituents exploited in the next 30 days (also per sector). Data is already stored (`index_daily.price_sum`). Pitfalls: the sum grows with the basket (KEV additions, rebalances) and jumps on the 2026-06-15 model change, both of which the index level hides by design. Details: `.github/risk-index-plan.md`, "Future: toggle between the index and the real exploit probability".
 
 ## Agentic
 

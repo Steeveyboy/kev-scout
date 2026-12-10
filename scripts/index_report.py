@@ -18,6 +18,12 @@ Quiet days keep the templated report.
     uv run --env-file .env scripts/index_report.py --day 2026-12-01    # one day, picked or not
     uv run --env-file .env scripts/index_report.py --since 2026-11-01 --limit 5
     uv run --env-file .env scripts/index_report.py --index sector-edge-vpn --dry-run
+    uv run --env-file .env scripts/index_report.py --all --dry-run       # every computed day without a note
+
+--all takes every computed day of the index that has no note yet, picked or not
+(quiet days included), instead of the picked days. A day whose model call fails
+with an HTTP or connection error is retried once, then skipped; the skipped days
+are listed at the end.
 
 Re-running a day replaces its note. Each day commits on its own, so it can be stopped.
 """
@@ -29,6 +35,7 @@ import os
 import statistics
 import sys
 import time
+import urllib.error
 from datetime import date
 
 import psycopg
@@ -112,6 +119,8 @@ def main():
                         help="write a note for this day even if it is not picked (repeatable)")
     parser.add_argument("--since", type=date.fromisoformat, help="only picked days on or after this date")
     parser.add_argument("--limit", type=int, help="at most this many days, the most recent first")
+    parser.add_argument("--all", action="store_true",
+                        help="every computed day without a note yet, not only the picked ones")
     parser.add_argument("--dry-run", action="store_true", help="list the picked days and why; no model calls")
     args = parser.parse_args()
     if args.index not in INDEXES:
@@ -127,6 +136,14 @@ def main():
         if args.day:
             why = {d: r for d, _, r in picked}
             days = [(d, why.get(d, ["asked for"])) for d in sorted(set(args.day))]
+        elif args.all:
+            why = {d: r for d, _, r in picked}
+            have = {d for (d,) in conn.execute(
+                "SELECT score_date FROM index_reports WHERE index_id = %s", (args.index,)).fetchall()}
+            every = [d for (d,) in conn.execute(
+                "SELECT score_date FROM index_daily WHERE index_id = %s ORDER BY score_date", (args.index,)).fetchall()]
+            days = [(d, why.get(d, ["all days"])) for d in every
+                    if d not in have and (args.since is None or d >= args.since)]
         else:
             days = [(d, r) for d, _, r in picked if args.since is None or d >= args.since]
         days.sort(reverse=True)
@@ -141,23 +158,41 @@ def main():
             print(f"{len(days)} day(s) for {args.index}")
             return
 
+        skipped, statuses = [], {}
         for d, reasons in days:
             t = time.monotonic()
-            try:
-                result = analyze(conn, d, args.index)
-            except Exception as e:  # the model endpoint down, say: report it, go on with the next day
-                print(f"{d}  failed: {type(e).__name__}: {e}")
+            result = None
+            for attempt in (1, 2):
+                try:
+                    result = analyze(conn, d, args.index)
+                    break
+                except urllib.error.URLError as e:  # includes HTTPError: retry once, then skip the day
+                    print(f"{d}  attempt {attempt} failed: {type(e).__name__}: {e}")
+                    if attempt == 2:
+                        skipped.append((d, f"{type(e).__name__}: {e}"))
+                except Exception as e:  # anything else: report it, go on with the next day
+                    print(f"{d}  failed: {type(e).__name__}: {e}")
+                    skipped.append((d, f"{type(e).__name__}: {e}"))
+                    break
+            if result is None and skipped and skipped[-1][0] == d:
                 continue
             if result is None:
                 print(f"{d}  no index value for that day")
                 continue
             c = result["check"]
             if c["status"] == "empty":
+                statuses["empty (not stored)"] = statuses.get("empty (not stored)", 0) + 1
                 print(f"{d}  no note: the model gave no text in either pass (nothing stored)")
                 continue
             store(conn, result, reasons)
+            statuses[c["status"]] = statuses.get(c["status"], 0) + 1
             print(f"{d}  {c['status']:<10} {len(result['tool_calls'])} tool calls, "
                   f"{c['numbers_checked']} numbers checked, {time.monotonic() - t:.0f}s  ({'; '.join(reasons)})")
+        print(f"done: {len(days)} day(s); stored by status: {statuses or 'none'}")
+        if skipped:
+            print(f"skipped {len(skipped)} day(s):")
+            for d, why in skipped:
+                print(f"  {d}  {why}")
 
 
 if __name__ == "__main__":

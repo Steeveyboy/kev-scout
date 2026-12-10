@@ -18,7 +18,7 @@ import psycopg
 import pytest
 
 from app.epss_history import scores_on
-from app.risk_index import (BROAD_THRESHOLD, HALT_DAYS, NOT_IN_KEV, attribution, contributions,
+from app.risk_index import (BROAD_THRESHOLD, HALT_DAYS, NOT_IN_KEV, attribution, components, contributions,
                             prices_as_of, report)
 from oracle import EXPECTED_SECTORS, expected_kev_levels, load_index_inputs, load_kev_vendors
 
@@ -271,6 +271,37 @@ def test_report_has_disclaimer_and_numbers(conn, levels):
     assert f"{levels[max(levels)]['level']:.2f}" in " ".join(r["paragraphs"])
 
 
+# Words that would claim a cause or a mood the data cannot show.
+INVENTED_CAUSES = ["mercury", "horoscope", "vibes", "frenzy", "panic", "analysts blame", "hackers",
+                   "rumor", "rumour", "sentiment", "investors", "patch rally", "fear grips", "euphoria"]
+
+
+def test_every_headline_is_grounded(conn):
+    """Every day's headline names something from that day's facts, claims no event the
+    day does not have, and uses none of the invented-cause words."""
+    days = [d for (d,) in conn.execute("SELECT score_date FROM index_daily WHERE index_id = 'kev' ORDER BY 1")]
+    for day in days:
+        r = report(conn, day)
+        h, f = r["headline"], r["facts"]
+        low = h.lower()
+        assert not [w for w in INVENTED_CAUSES if w in low], (day, h)
+        events = {  # event word -> whether the day's facts have it
+            "split": f["split"], "halt": f["halted"] or f["resumed_after_halt"],
+            "rebalance": "rebalance" in f["events"], "ipo": bool(f["ipos"]),
+            "re-scoring": f["monthly_rescoring_window"], "base day": f["prev_date"] is None,
+        }
+        for word, present in events.items():
+            if word in low:
+                assert present, (day, word, h)
+        tokens = [w for w, present in events.items() if present]
+        for key in ("top_contributor", "ipo_named"):
+            if f[key]:
+                tokens += [f[key]["cve_id"].lower(), f[key]["vendor_project"].lower()]
+        if f["lead_sector"]:
+            tokens.append(f["lead_sector"]["sector"].lower())
+        assert any(t in low for t in tokens), (day, h, tokens)
+
+
 def test_report_on_trap_days(conn):
     """The split and halt days must not read as a rally or a crash."""
     split = kev_event_days(conn, "split")[0]
@@ -293,3 +324,59 @@ def test_index_is_idempotent():
         after = {t: c.execute(f"SELECT * FROM {t} ORDER BY 1, 2, 3").fetchall() for t in tables}
     for t in tables:
         assert before[t] == after[t], t
+
+
+# --- Components (the drill-down on /index) ------------------------------------------------
+
+
+def members_at(conn, index_id, day):
+    return {c for (c,) in conn.execute(
+        """
+        SELECT cve_id FROM index_constituents
+        WHERE index_id = %(i)s AND effective_from <= %(d)s AND (effective_to IS NULL OR effective_to > %(d)s)
+        """,
+        {"i": index_id, "d": day},
+    ).fetchall()}
+
+
+def test_components_match_constituents_and_move(conn, levels):
+    """Every member of a sector index on a daily day, with contributions that add up to the move."""
+    day = max(d for d, r in levels.items() if r["prev_date"] and not r["halted"] and not r["split"])
+    r = components(conn, "sector-edge-vpn", day, "contribution", 2000)
+    assert {m["cve_id"] for m in r["members"]} == members_at(conn, "sector-edge-vpn", day)
+    assert r["constituents"] == len(r["members"])
+    prev_level = conn.execute("SELECT level FROM index_daily WHERE index_id = 'sector-edge-vpn' AND score_date = %s",
+                              (r["prev_date"],)).fetchone()[0]
+    total = sum(m["contribution"] for m in r["members"] if m["contribution"] is not None)
+    assert total == pytest.approx(r["level"] - prev_level, abs=1e-9)
+    sizes = [abs(m["contribution"] or 0) for m in r["members"]]
+    assert sizes == sorted(sizes, reverse=True)
+
+
+def test_components_epss_matches_oracle(conn, inputs, levels):
+    """The KEV members' EPSS on a day equals the raw scores the oracle loaded for that day."""
+    days, kev_added, scores = inputs
+    day = max(levels)
+    r = components(conn, "kev", day, "epss", 2000)
+    assert r["constituents"] == len(members_at(conn, "kev", day))
+    for m in r["members"]:
+        if m["cve_id"] in scores[day]:
+            assert m["epss"] == scores[day][m["cve_id"]]
+    epss = [m["epss"] for m in r["members"]]
+    assert epss == sorted(epss, reverse=True)
+    assert all(kev_added[m["cve_id"]].isoformat() <= m["joined"] for m in r["members"])
+
+
+def test_components_broad_top_n(conn, levels):
+    day = max(levels)
+    r = components(conn, "broad", day, "epss", 20)
+    assert len(r["members"]) == 20
+    assert r["constituents"] == len(members_at(conn, "broad", day))
+    assert r["constituents"] > 100_000
+
+
+def test_components_halt_and_split_have_no_contributions(conn):
+    for day in (min(HALT_DAYS), kev_event_days(conn, "split")[0]):
+        r = components(conn, "kev", day, "contribution", 5)
+        assert r["reason"] and r["sort"] == "epss"
+        assert all(m["contribution"] is None for m in r["members"])

@@ -408,3 +408,13 @@ def test_index_report_carries_the_analyst_note(client):
     assert note["status"] in ("checked", "revised", "unverified")
     assert note["text"] and note["model"] and isinstance(note["tools"], list)
     assert note["check"]["ok"] == (note["status"] != "unverified")
+
+
+def test_index_components_api(client):
+    if not client.get("/api/index/overview").json()["series"]:
+        pytest.skip("index_daily is empty: run make index")
+    body = client.get("/api/index/components?index=sector-browsers&sort=epss&limit=5").json()
+    assert len(body["members"]) == 5 and body["constituents"] >= 5
+    for bad in ("index=nope", "sort=price", "limit=0", "limit=abc", "limit=5000", "day=2026-13-01"):
+        assert client.get(f"/api/index/components?{bad}").status_code == 400, bad
+    assert client.get("/api/index/components?day=1999-01-01").status_code == 404

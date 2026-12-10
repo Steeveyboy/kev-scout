@@ -107,6 +107,19 @@
   .sectors h3 { font-size: .9rem; margin: 0; }
   .sectors .meta { font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
   @media (max-width: 900px) { .sectors { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  /* Clickable index cards open the components panel. */
+  .drill { cursor: pointer; }
+  .drill:hover { border-color: var(--muted); }
+  .drill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .drill[aria-expanded="true"] { border-color: var(--accent); }
+  .drill-hint { font-size: .75rem; color: var(--accent); margin-top: 4px; }
+  .comp-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .comp-head .range { display: flex; gap: 6px; }
+  #components .scroll { max-height: 520px; overflow: auto; margin-top: 8px; }
+  #components table { font-size: .88rem; }
+  #components td:nth-child(n+3), #components th { white-space: nowrap; }
+  #components td:first-child a { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .82rem; font-weight: 600; }
+  .badge.rw { color: var(--error); white-space: nowrap; }  /* the analyst note's .badge, in the error colour */
   @media (max-width: 760px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   dl.glossary { display: grid; grid-template-columns: minmax(140px, max-content) 1fr; gap: 6px 16px; margin: 8px 0 0; font-size: .9rem; }
   dl.glossary dt { font-weight: 600; }
@@ -176,6 +189,19 @@
       <div class="chart-head"><h2>Sectors</h2><span class="muted" id="sector-note" style="font-size: .85rem"></span></div>
       <p class="chart-note muted">One price-weighted index per sector of KEV, each starting at 100. Sectors come from a fixed vendor and product list; KEV entries it does not cover go to "Other".</p>
       <div class="sectors" id="sectors"></div>
+    </section>
+
+    <section class="panel" id="components" hidden>
+      <div class="comp-head">
+        <h2 id="comp-title"></h2>
+        <div class="range">
+          <button class="pill" type="button" data-sort="contribution">By contribution</button>
+          <button class="pill" type="button" data-sort="epss">By EPSS</button>
+          <button class="pill" type="button" id="comp-close">Close</button>
+        </div>
+      </div>
+      <p class="chart-note muted" id="comp-note"></p>
+      <div class="scroll" id="comp-table"></div>
     </section>
 
     <section class="panel">
@@ -302,10 +328,11 @@ async function load() {
 function drawTiles(main) {
   const last = main[main.length - 1];
   const prev = main.find((p) => p.score_date === last.prev_date);
-  const tile = (value, label, delta, what) => el("div", { className: "panel tile" },
+  const tile = (value, label, delta, what, drill) => drillable(el("div", { className: "panel tile" },
     el("div", { className: "value", textContent: value }), el("div", { className: "label", textContent: label }),
     delta ? el("div", { className: "delta", textContent: delta }) : null,
-    what ? el("div", { className: "what", textContent: what }) : null);
+    what ? el("div", { className: "what", textContent: what }) : null,
+    drill ? el("div", { className: "drill-hint", textContent: "Show components ↓" }) : null), drill);
   const since = prev ? ` since ${fmtDate(prev.score_date, { month: "short", day: "numeric" })}` : "";
   const ms = OV.indexes.find((i) => i.index_id === "microsoft").constituents;
   const fear = main.filter((p) => p.fear != null);
@@ -313,17 +340,17 @@ function drawTiles(main) {
   const avg = recent.reduce((s, p) => s + p.fear, 0) / (recent.length || 1);
   document.getElementById("tiles").replaceChildren(
     tile(fmt2(last.kevLevel), "KEV Blue Chip", prev ? `${signedPct(pctChange(last.kevLevel, prev.kevLevel))}${since}` : null,
-      `Every KEV entry, ${fmt.format(last.constituents)} CVEs.`),
+      `Every KEV entry, ${fmt.format(last.constituents)} CVEs.`, "kev"),
     tile(last.broadLevel != null ? fmt2(last.broadLevel) : "–", "Broad Market",
       prev && last.broadLevel != null ? `${signedPct(pctChange(last.broadLevel, prev.broadLevel))}${since}` : null,
-      `CVEs at EPSS ≥ ${OV.broad_threshold * 100}% at the last rebalance: ${fmt.format(OV.indexes.find((i) => i.index_id === "broad").constituents)}.`),
+      `CVEs at EPSS ≥ ${OV.broad_threshold * 100}% at the last rebalance: ${fmt.format(OV.indexes.find((i) => i.index_id === "broad").constituents)}.`, "broad"),
     tile(last.fear != null ? last.fear.toFixed(2) : "–", "Fear gauge", recent.length ? `average of the last ${recent.length} points: ${avg.toFixed(2)}` : null,
       "Spread of score changes, in EPSS points."),
     tile(`${fmt.format(last.advancers ?? 0)} / ${fmt.format(last.decliners ?? 0)}`, "Advancers / decliners",
       `${fmt.format(last.unchanged ?? 0)} unchanged`, "KEV CVEs whose score rose / fell since the previous day."),
     tile(`${Math.round((ms / OV.kev_entries) * 100)}%`, "Magnificent One",
       last.mag != null ? `${last.mag.toFixed(1)}% of the KEV score sum` : null,
-      `Microsoft: ${fmt.format(ms)} of ${fmt.format(OV.kev_entries)} KEV entries.`),
+      `Microsoft: ${fmt.format(ms)} of ${fmt.format(OV.kev_entries)} KEV entries.`, "microsoft"),
     tile(fmt.format(Math.round(last.price_sum)), "Expected exploitations",
       prev ? `${signed(Math.round(last.price_sum - prev.price_sum))}${since}` : null,
       "The KEV scores added up: KEV CVEs expected to be exploited in the next 30 days, if EPSS is right."),
@@ -342,11 +369,11 @@ function drawSectors(marks) {
     if (!pts.length) continue;
     const last = pts[pts.length - 1], prev = pts.find((p) => p.score_date === last.prev_date);
     const id = `chart-${s.index_id}`;
-    box.append(el("div", { className: "panel" },
+    box.append(drillable(el("div", { className: "panel" },
       el("h3", { textContent: s.name }),
       el("div", { className: "meta", textContent: `${fmt.format(s.constituents)} CVEs · ${fmt2(last.level)}` +
         (prev ? ` · ${signedPct(pctChange(last.level, prev.level))} on the day` : "") }),
-      el("div", { className: "chart", id })));
+      el("div", { className: "chart", id })), s.index_id));
     chart(id, pts, 140, [{ key: "level", label: s.name, color: "var(--chart)" }],
       { tick: (v) => v.toFixed(0), value: fmt2, fit: true, compact: true }, marks);
   }
@@ -369,12 +396,94 @@ function drawNotes(kev) {
 function setupReport(kev) {
   const sel = document.getElementById("report-day");
   for (const p of [...kev].reverse()) sel.append(el("option", { value: p.score_date, textContent: p.score_date }));
-  sel.addEventListener("change", () => showReport(sel.value));
+  sel.addEventListener("change", () => { showReport(sel.value); if (COMP.index) showComponents(COMP.index); });
   // /index?day=YYYY-MM-DD opens that day's report (a link to an analyst note, say).
   const asked = new URLSearchParams(location.search).get("day");
   const start = kev.some((p) => p.score_date === asked) ? asked : kev[kev.length - 1].score_date;
   sel.value = start;
   showReport(start);
+  // /index?components=<index id> opens that index's components (linkable).
+  const comp = new URLSearchParams(location.search).get("components");
+  if (comp && OV.indexes.some((i) => i.index_id === comp)) showComponents(comp, false);
+}
+
+// --- Components: click an index card to see its members on the selected day -------------
+const COMP = { index: null, sort: "contribution", seq: 0 };
+const ALL_KEV_LIMIT = 2000, BROAD_LIMIT = 100;
+
+function drillable(node, indexId) {
+  if (!indexId) return node;
+  node.classList.add("drill");
+  node.dataset.index = indexId;
+  Object.assign(node, { tabIndex: 0, role: "button", title: "Show this index's components" });
+  node.setAttribute("aria-expanded", "false");
+  node.setAttribute("aria-controls", "components");
+  const open = () => (COMP.index === indexId ? closeComponents() : showComponents(indexId));
+  node.addEventListener("click", open);
+  node.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
+  return node;
+}
+
+function syncUrl() {
+  const q = new URLSearchParams(location.search);
+  q.set("day", document.getElementById("report-day").value);
+  if (COMP.index) q.set("components", COMP.index); else q.delete("components");
+  history.replaceState(null, "", `${location.pathname}?${q}`);
+}
+
+function closeComponents() {
+  COMP.index = null;
+  document.getElementById("components").hidden = true;
+  for (const n of document.querySelectorAll(".drill")) n.setAttribute("aria-expanded", "false");
+  syncUrl();
+}
+document.getElementById("comp-close").addEventListener("click", closeComponents);
+for (const b of document.querySelectorAll("#components [data-sort]")) {
+  b.addEventListener("click", () => { COMP.sort = b.dataset.sort; showComponents(COMP.index, false); });
+}
+
+async function showComponents(indexId, scroll = true) {
+  COMP.index = indexId;
+  const seq = ++COMP.seq;
+  const panel = document.getElementById("components"), table = document.getElementById("comp-table");
+  const name = OV.indexes.find((i) => i.index_id === indexId).name;
+  const day = document.getElementById("report-day").value;
+  for (const n of document.querySelectorAll(".drill")) n.setAttribute("aria-expanded", String(n.dataset.index === indexId));
+  for (const b of panel.querySelectorAll("[data-sort]")) b.setAttribute("aria-pressed", String(b.dataset.sort === COMP.sort));
+  panel.hidden = false;
+  document.getElementById("comp-title").textContent = `${name}: components on ${fmtDate(day)}`;
+  document.getElementById("comp-note").textContent = indexId === "broad" ? "Reading about 150,000 scores, a few seconds…" : "Loading…";
+  table.replaceChildren();
+  syncUrl();
+  if (scroll) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  const limit = indexId === "broad" ? BROAD_LIMIT : ALL_KEV_LIMIT;
+  let r;
+  try {
+    r = await getJSON(`/api/index/components?index=${indexId}&day=${day}&sort=${COMP.sort}&limit=${limit}`);
+  } catch (err) {
+    if (seq === COMP.seq) document.getElementById("comp-note").textContent = `Could not load the components (${err.message}).`;
+    return;
+  }
+  if (seq !== COMP.seq) return;  // a newer click won
+  const by = r.sort === "epss" ? "EPSS, highest first" : "size of contribution to the day's move, biggest first";
+  document.getElementById("comp-note").textContent =
+    `${r.members.length < r.constituents ? `Top ${fmt.format(r.members.length)} of ` : "All "}${fmt.format(r.constituents)} members at the close, by ${by}. ` +
+    (r.reason ? `No per-CVE contributions on this day (${r.reason}). `
+      : `Contribution: the change in index points this CVE caused since ${fmtDate(r.prev_date)}; the members' contributions add up to the move.`);
+  for (const b of panel.querySelectorAll("[data-sort]")) b.setAttribute("aria-pressed", String(b.dataset.sort === r.sort));
+  const num = (v, f) => (v == null ? "–" : f(v));
+  table.replaceChildren(el("table", {},
+    el("thead", {}, el("tr", {}, ...["CVE", "Vendor / product", "Sector", "EPSS", "Was", "Contribution", "Joined"]
+      .map((h, i) => el("th", { className: i >= 3 && i <= 5 ? "num" : "", textContent: h })))),
+    el("tbody", {}, ...r.members.map((m) => el("tr", {},
+      el("td", {}, el("a", { href: `/cve/${m.cve_id}`, textContent: m.cve_id }),
+        m.ransomware ? el("span", { className: "badge rw", textContent: "ransomware", title: "KEV: known ransomware campaign use" }) : null),
+      el("td", { textContent: m.in_kev ? `${m.vendor_project} ${m.product}` : "not in KEV" }),
+      el("td", { className: "muted", textContent: m.sector }),
+      el("td", { className: "num", textContent: num(m.epss, (v) => `${pct(v)}%`) }),
+      el("td", { className: "num", textContent: num(m.was, (v) => `${pct(v)}%`) }),
+      el("td", { className: "num", textContent: num(m.contribution, (v) => (v === 0 ? "0" : `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(4)}`)) }),
+      el("td", { textContent: m.joined }))))));
 }
 
 async function showReport(day) {
