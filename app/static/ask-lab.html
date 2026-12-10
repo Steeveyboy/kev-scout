@@ -65,6 +65,7 @@
   }
   .pill:hover { color: var(--text); border-color: var(--muted); }
   @media (max-width: 760px) { .fresh .long, .nav .wide { display: none; } }
+  @media (max-width: 560px) { .fresh, .lab { display: none !important; } .topbar { padding: 10px 12px; } }
 
   main { max-width: 880px; margin: 0 auto; padding: 0 16px 180px; }
 
@@ -225,9 +226,12 @@
   .bars .val { font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); }
   .key { display: flex; gap: 14px; font-size: .75rem; color: var(--muted); margin-top: 8px; }
   .key i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
-  .hist { display: flex; align-items: flex-end; gap: 3px; height: 90px; }
-  .hist div { flex: 1; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 2px; position: relative; }
+  .hist { display: flex; align-items: flex-end; justify-content: center; gap: 3px; height: 90px; padding-top: 16px; }
+  .hist div { flex: 1; max-width: 56px; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 2px; position: relative; }
+  .hist div span { position: absolute; left: 0; right: 0; top: -16px; text-align: center; font-size: .7rem; color: var(--muted); }
   .hist-axis { display: flex; justify-content: space-between; font-size: .72rem; color: var(--muted); margin-top: 4px; }
+  .hist-axis.per { justify-content: center; gap: 3px; }
+  .hist-axis.per span { flex: 1; max-width: 56px; text-align: center; white-space: nowrap; overflow: hidden; }
 
   /* Evidence cards */
   .evidence { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
@@ -307,6 +311,14 @@
     color: var(--bg); background: var(--text); border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none;
   }
   #toast.show { opacity: 1; }
+  .section h4 .csv { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; padding: 1px 8px; }
+  /* Print: the thread only, everything expanded, no chrome. */
+  @media print {
+    .topbar, #dock, .actions, .followups, .hero-glow, #card, #toast, .legend, .waterfall { display: none !important; }
+    main { padding: 0; max-width: none; }
+    .steps { display: block !important; }
+    .answer, .work { box-shadow: none; break-inside: avoid; }
+  }
 </style>
 </head>
 <body>
@@ -716,9 +728,14 @@ function closeModelStep(t, label) {
 
 function onEvent(t, { event, data }) {
   if (event === "tool_call") {
-    closeModelStep(t, "model");
+    // Several tool calls in one model reply arrive back to back: no model time between them.
+    const sameReply = t.calls.length && t.modelStep && performance.now() - t.last < 50;
+    if (sameReply) { t.modelStep.li.remove(); t.modelStep = null; t.last = performance.now(); }
+    else closeModelStep(t, "model");
     t.headLabel.textContent = `Running ${data.tool}`;
-    t.calls.push(addToolStep(t, data.tool, data.arguments));
+    const call = addToolStep(t, data.tool, data.arguments);
+    if (sameReply) call.time.before(el("span", { className: "muted", style: "font-size:.75rem", textContent: "same model reply" }));
+    t.calls.push(call);
   } else if (event === "tool_result") {
     const call = t.calls.findLast((c) => c.tool === data.tool && !c.done);
     if (call) {
@@ -901,7 +918,7 @@ function atAGlance(t) {
   if (pri) {
     const rows = pri.result.results.slice(0, 10);
     return el("div", { className: "section" },
-      el("h4", {}, "Patch order", el("span", { className: "muted", textContent: pri.result.ranked_by })),
+      el("h4", {}, "Patch order", el("span", { className: "muted", textContent: pri.result.ranked_by }), csvButton(pri)),
       el("div", { className: "bars" }, ...rows.flatMap((r) => {
         const fill = el("div", { className: `fill ${r.ransomware ? "r" : ""}`, style: `width:${Math.max((r.epss ?? 0) * 100, 1)}%` });
         return [
@@ -934,11 +951,34 @@ function atAGlance(t) {
     const shown = kev.result.results.length;
     return el("div", { className: "section" },
       el("h4", {}, "Added to KEV, by month",
-        el("span", { className: "muted", textContent: `${shown} of ${kev.result.count} matches · ${ransom} used in ransomware` })),
-      el("div", { className: "hist" }, ...[...months].map(([k, n]) => el("div", { style: `height:${(n / max) * 100}%`, title: `${k}: ${n}` }))),
-      el("div", { className: "hist-axis" }, el("span", { textContent: [...months.keys()][0] }), el("span", { textContent: end })));
+        el("span", { className: "muted", textContent: `${shown} of ${kev.result.count} matches · ${ransom} used in ransomware` }), csvButton(kev)),
+      el("div", { className: "hist" }, ...[...months].map(([k, n]) => el("div", { style: `height:${(n / max) * 100}%`, title: `${k}: ${n}` },
+        months.size <= 24 && n ? el("span", { textContent: n }) : null))),
+      months.size <= 12
+        ? el("div", { className: "hist-axis per" }, ...[...months.keys()].map((k) => el("span", { textContent: monthLabel(k) })))
+        : el("div", { className: "hist-axis" }, el("span", { textContent: monthLabel([...months.keys()][0]) }), el("span", { textContent: monthLabel(end) })));
   }
   return null;
+}
+
+const monthLabel = (k) => new Date(toMs(`${k}-01`)).toLocaleDateString(undefined, { timeZone: "UTC", month: "short", year: "2-digit" });
+
+// The rows a tool returned, as CSV: a patch list to hand to whoever does the patching.
+function csvButton(call) {
+  const b = el("button", { className: "act csv", type: "button", title: "Download the rows this tool returned as CSV" }, icon("download"), "CSV");
+  b.addEventListener("click", () => {
+    const rows = call.result.results;
+    const cols = Object.keys(rows[0]);
+    const cell = (v) => {
+      const s = v == null ? "" : Array.isArray(v) ? v.join(" ") : String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const text = [cols.join(","), ...rows.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\n") + "\n";
+    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: `kev-scout-${call.tool}.csv` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  return b;
 }
 
 // --- Evidence: a card per cited CVE ------------------------------------------
