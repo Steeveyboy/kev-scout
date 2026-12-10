@@ -15,9 +15,11 @@ Screenshots are in [docs/ask-experiments/](ask-experiments/). They were taken he
 | | |
 | --- | --- |
 | ![original](ask-experiments/00-classic-light.png) The original page | ![start](ask-experiments/01-start-light.png) Lab: start screen |
-| ![prioritize](ask-experiments/03-prioritize-light.png) A ranking answer | ![filter](ask-experiments/04-filter-dark.png) A list answer, dark |
+| ![start dark](ask-experiments/02-start-dark.png) Start screen, dark | ![docked](ask-experiments/10-docked-light.png) A thread, with the question box docked |
+| ![prioritize](ask-experiments/03-prioritize-light.png) A ranking answer | ![prioritize dark](ask-experiments/04-prioritize-dark.png) The same answer, dark |
 | ![work](ask-experiments/05-show-your-work-dark.png) Show your work, expanded | ![hover](ask-experiments/06-hover-card-light.png) CVE hover card |
-| ![check](ask-experiments/07-check-planted-light.png) The check on a planted bad answer | ![mobile](ask-experiments/08-mobile-dark.png) Phone width, dark |
+| ![filter](ask-experiments/07-filter-light.png) A list answer | ![check](ask-experiments/08-check-planted-dark.png) The check on a planted bad answer |
+| ![mobile](ask-experiments/09-mobile-dark.png) Phone width, dark | |
 
 ## Brainstorm
 
@@ -55,14 +57,14 @@ Every idea I wrote down before building, grouped. ✔ means built and kept, ✘ 
 - ✔ Copy as Markdown, download a Markdown report (question, answer, tool calls, timings, data dates, raw results), copy a link that asks again.
 - ✔ CSV of the rows behind the patch-order chart or the histogram: a patch list to hand on.
 - ✔ Follow-up suggestions, built from templates over this turn's tool arguments and results.
-- ✔ Thumbs up and down, saved in this browser only.
+- ✘ Thumbs up and down, saved in this browser only. Removed after review (experiment 12).
 - ✔ Print styles: the thread only, every step expanded.
 - ▲ Feedback that reaches the evals (needs storage).
 - ▲ Follow-ups that use the conversation ("and for Citrix?") (needs multi-turn).
 
 **Flow and polish**
 - ✔ A redesign: hero start screen, then a thread with the question box docked at the bottom. Both themes, phone width.
-- ✔ Keyboard: `/` focus, `Enter` ask, `Shift+Enter` new line, `↑` last question, `Esc` stop, `Ctrl+K` new conversation, `?` help.
+- ✔ Keyboard: `/` focus, `Enter` ask, `Shift+Enter` new line, `↑` last question, `Esc` stop, `Ctrl+K` new conversation. A `?` key for the shortcut sheet was removed after review (experiment 12).
 - ✔ Stop button: the send button turns into a stop button while a question runs.
 - ✔ A live elapsed timer and the current step in the header while a question runs.
 - ✘ A typewriter effect on the answer.
@@ -76,9 +78,9 @@ Each one says what I tried, why, what you see, whether it stayed, and how to see
 ### 1. Redesign: start screen, thread, docked question box (kept)
 
 - **What and why.** The original is a single form with one answer underneath. Asking again replaces the answer. The lab opens on a start screen (headline, question box, four starter cards, headline numbers, recent questions). After the first question it becomes a thread: each question keeps its own work panel and answer, and the question box docks at the bottom.
-- **Visual.** Same palette and system font as the other pages (`--accent` rust, warm greys), plus three new colours: `--ok` green, `--warn` amber, and a soft accent wash. Rounded cards with a light shadow, monospace CVE chips.
+- **Visual.** The first version had a landing-page look: a big headline, a radial glow behind it, a blurred sticky top bar, shadows, and an accent-wash background on chips. It was replaced after review; see experiment 12 for the current look.
 - **Honesty note.** Under the docked box the page says "Each question is answered on its own; earlier turns are not sent to the model." The agent takes one question at a time, so a thread could suggest a memory it does not have.
-- **See it.** `/ask/lab` (screenshots 01, 02), then ask anything.
+- **See it.** `/ask/lab` (screenshots 01, 02, 10), then ask anything.
 
 ### 2. Data-as-of badge (kept)
 
@@ -118,7 +120,7 @@ Each one says what I tried, why, what you see, whether it stayed, and how to see
   - **Numbers.** Each probability-looking number (`0.98446`, `56.0%`) on a line that names exactly one CVE is compared with that CVE's EPSS score and percentile. So is one on an "EPSS: …" sub-bullet under a CVE line. More than half a percentage point off from both, and it gets a wavy red underline, with the true value in its tooltip.
   - **Summary.** A "Check" section sums it up: "5 from tool results · 5 numbers match the data".
 - **How the pairing works.** The same rule #21 proposes: a number belongs to the CVE on the same line, or to the last CVE above it if the line is about EPSS. A line naming two CVEs is skipped, not guessed. Percentiles ("99.994th percentile", "percentile 0.99") are recognised so they don't count as wrong EPSS scores.
-- **What it showed.** In every live answer tonight (Fortinet, Ivanti, Microsoft, Mitel, a CVE comparison), all CVEs were green and all numbers matched. With `qwen3.5-9b` and these questions the model stayed grounded. The check only shows its value on a bad answer. Screenshot 07 shows it on a planted one: a correct score, a wrong score (12.5% for a CVE at 99.9%), and a CVE that does not exist. It caught all three.
+- **What it showed.** In every live answer tonight (Fortinet, Ivanti, Microsoft, Mitel, a CVE comparison), all CVEs were green and all numbers matched. With `qwen3.5-9b` and these questions the model stayed grounded. The check only shows its value on a bad answer. Screenshot 08 shows it on a planted one: a correct score, a wrong score (12.5% for a CVE at 99.9%), and a CVE that does not exist. It caught all three.
 - **Limits.** It can flag but not fix: a correction needs the agent (Missing pieces #1). It checks only CVEs and probabilities, not dates, counts or vendor names.
 - **See it.** Any answer that cites CVEs. To see it catch errors without waiting for a bad answer, open `/ask/lab`, then paste this into the browser console. It feeds the page a planted answer, using the page's own functions:
 
@@ -141,7 +143,7 @@ Each one says what I tried, why, what you see, whether it stayed, and how to see
   - **Iteration.** The first version stretched 4 bars across the full width and labelled only the ends. Bars are now capped in width and centred, with counts on top. Every month gets a label when there are 12 or fewer.
 - **CSV button** on both: the rows the tool returned, as a file.
 - **Dropped variant.** Drawing these from numbers in the answer text instead of the tool result. That would chart whatever the model wrote, including mistakes.
-- **See it.** Ask "What should I patch first among Fortinet KEVs?" (screenshot 03) and "Which Microsoft KEVs were added since 2026-09-01?" (screenshot 04).
+- **See it.** Ask "What should I patch first among Fortinet KEVs?" (screenshots 03, 04) and "Which Microsoft KEVs were added since 2026-09-01?" (screenshot 07).
 
 ### 7. Cited CVE cards (kept)
 
@@ -155,19 +157,19 @@ Each one says what I tried, why, what you see, whether it stayed, and how to see
   - **Report:** a Markdown file with the question, the answer, each tool call with its arguments, digest and time, total time, data dates and model, and the raw tool results in a collapsed block. That makes it an audit trail you can attach to a ticket.
   - **Link:** a `/ask/lab?q=…` URL that asks the question again.
   - **Ask again.**
-  - **Thumbs up and down.**
   - **On the right:** which tools ran and the data date.
-- **Follow-ups.** Up to three, as dashed chips under the answer. They come from templates over this turn's tool arguments and results, not from a model, so they are instant and always name real vendors and CVEs:
+- **Follow-ups.** Up to three, as buttons under the answer. They come from templates over this turn's tool arguments and results, not from a model, so they are instant and always name real vendors and CVEs:
   - another view of the same vendor ("…used in ransomware campaigns?", "…added in the last 90 days?");
   - the EPSS of the top cited CVE;
   - techniques for the top KEV's vulnerability name;
   - KEVs for the top ATT&CK result.
-- **Feedback** is stored in this browser only (`localStorage.askFeedback`, last 50), and the toast says so.
+- **Thumbs up and down: removed.** The first version stored them in the browser only and showed a "Saved in this browser only" message, so the feature did nothing useful. They come back when feedback is stored on the server (Missing pieces #6).
 
 ### 9. Keyboard and stop (kept)
 
-- **Keys.** `/` focus, `Enter` ask, `Shift+Enter` new line, `↑` (empty box) last question, `Esc` stop or close, `Ctrl/Cmd+K` new conversation, `?` the shortcut sheet.
-- **Stop.** The send button becomes a stop button while a question runs. Stopping aborts the fetch, and the turn shows "Stopped". Checked with a scripted `Esc`.
+- **Keys.** `/` focus, `Enter` ask, `Shift+Enter` new line, `↑` (empty box) last question, `Esc` stop or close, `Ctrl/Cmd+K` new conversation. The tip under the box lists `Enter`, `Shift+Enter` and `Esc`; the "all shortcuts" link opens the full list.
+- **Stop.** The Ask button becomes a Stop button while a question runs. Stopping aborts the fetch, and the turn shows "Stopped".
+- **Tested** with real key presses in headless Chromium (results in experiment 12).
 - **Limit.** The server still finishes the model call in progress (see Missing pieces).
 
 ### 10. Dropped experiments
@@ -176,12 +178,50 @@ Each one says what I tried, why, what you see, whether it stayed, and how to see
 - **Right-hand evidence rail.** A sticky side panel with the cited CVEs of the selected turn. It needed "which turn is selected" state, and it did not fit a phone. The inline "Cited CVEs" section does the same job. Dropped.
 - **Saving whole conversations in localStorage.** Tool results are large (`filter_kev` returns up to 200 rows), and a reloaded conversation would look like it has memory the agent lacks. Only the last 8 questions are kept. Dropped.
 
-### 11. Promote to `/`? Not yet
+### 12. After review: house style, no thumbs, tested shortcuts
+
+The user liked the features (small charts, CVE cards, visible work) but not the look: "looks vibe coded", and the background gradient gave it away.
+
+- **Restyled to match `dashboard.html`, `epss.html` and `cve.html`.**
+  - **Same as those pages:** CSS variables and palette (`--chart` included), 15px/1.5 system font, `h1` at 1.4rem with the accent dot, the `.pill` nav and theme toggle, panels with a 1px border and a 10px radius on a flat `--bg`.
+  - **Removed:**
+    - the radial glow and the big "What do I patch first?" headline;
+    - the blurred sticky top bar;
+    - every shadow except the small tooltip shadow `/cve/<id>` also uses;
+    - the accent-wash backgrounds;
+    - the pulsing status dot and hover lifts;
+    - starter-card icons;
+    - the area fill under sparklines;
+    - the gradient behind the docked question box (now flat `--bg` with a top border).
+  - **The question box** is the classic page's textarea plus an "Ask" button, which turns into "Stop" while a question runs.
+  - **Only two colours are added:** `--ok` and `--warn`, because the check's three states need them.
+  - **Layout and features are unchanged.** "New conversation" and "all shortcuts" moved from the nav into the hint line under the question box, so the nav matches the other pages (Classic Ask, Dashboard, EPSS trends, theme).
+- **Thumbs up and down removed.** Saving them only in the browser, with a message saying so, read as a fake feature. They come back with server-side feedback (Missing pieces #6).
+- **Shortcuts tested.**
+  - **How.** A script drives headless Chromium over the DevTools protocol (`Input.dispatchKeyEvent`, real key events, not `dispatchEvent`) and asserts each effect. Playwright's own Chromium in `~/.cache/ms-playwright` would not start (missing `libnspr4.so`), so I used the snap Chromium.
+  - **`?` removed.** It failed whenever the question box had focus, which is most of the time, including right after the page loads: the key just types a "?". It is gone, and so is its tip. The "all shortcuts" link opens the list.
+  - **`Ctrl+K`** is tested in headless Chromium only. A desktop browser may keep it for its own search box.
+
+  | Shortcut | Situation | Result |
+  | --- | --- | --- |
+  | `/` | focus outside the box | pass: box focused, no "/" typed |
+  | `Enter` | text in the box | pass: question sent, box cleared, button shows Stop |
+  | `Shift+Enter` | text in the box | pass: new line, nothing sent |
+  | `Esc` | question running, focus in the box | pass: turn shows "Stopped", button back to Ask |
+  | `Esc` | question running, focus outside the box | pass |
+  | `Esc` | shortcut list open | pass: closes it |
+  | `↑` | empty box | pass: last question restored |
+  | `↑` | box has text | pass: text untouched |
+  | `Ctrl+K` | thread with 2 turns | pass: thread cleared, start screen back, box focused |
+  | `?` | focus in the box | fail before the fix: typed "?" instead of opening help. Removed. |
+  | `?` | after removal, focus outside the box | pass: does nothing |
+
+### 13. Promote to `/`? Not yet
 
 The lab does everything the original does, and more. I did not promote it, for three reasons:
 
 1. **It needs two new endpoints.** Without `/api/ask/*` it still works, but with no badge, no check and no cards.
-2. **It is long.** About 1,350 lines in one file, against 500. The original is a good, small teaching example of the stream protocol.
+2. **It is long.** About 1,280 lines in one file, against 500. The original is a good, small teaching example of the stream protocol.
 3. **You should look first.** Several choices (the green/amber/red semantics, templated follow-ups) are product decisions.
 
 To promote it, point `index()` in `app/main.py` at `ask-lab.html`, and keep the classic page at `/ask/classic`. The dashboard's "Ask kev-scout" links use `/?q=`, which the lab also reads.
@@ -218,7 +258,7 @@ Ranked by impact. Each needs something outside the REST layer and frontend: the 
    - `/ask/stream` accepts them.
    
    Then follow-up chips could be real follow-ups. **Backlog: new item "multi-turn questions" (Agent and tools).**
-6. **Feedback that reaches the evals.** Thumbs are stored in the browser only. Needed:
+6. **Feedback that reaches the evals.** The lab had thumbs up and down stored in the browser only; they were removed because that did nothing useful. Needed to bring them back:
    - an `answer_feedback` table (question, answer, tool calls, model, value, time), created with `IF NOT EXISTS`;
    - a `POST /api/feedback`.
    
