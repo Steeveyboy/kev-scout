@@ -1,6 +1,6 @@
 # Run kev-scout locally (way A in docs/developer-setup.md).
 #   make setup     once: Python deps + data snapshots
-#   make run       Postgres up, then the web app at http://localhost:8080
+#   make run       Postgres up, then the web app at http://localhost:8000 (PORT=8001 for another)
 #   make test      tool tests, with an HTML report of the oracle checks
 #   make verify    run the agent on the eval questions, open the HTML report
 #
@@ -12,6 +12,9 @@
 # Must match the password in DATABASE_URL in .env.
 PG_PASSWORD ?= CHANGEME
 UV := uv run --env-file .env
+
+# Port for make run. Set it to run several checkouts (worktrees) side by side.
+PORT ?= 8000
 
 .PHONY: help setup db data ingest backfill movers thin run test tests verify cloud-db
 
@@ -52,8 +55,8 @@ DRY_RUN ?= 0
 thin: .env db   ## cut EPSS history older than KEEP_DAILY=90 days to Mondays (DRY_RUN=1 to preview)
 	$(UV) scripts/ingest.py --epss-thin --keep-daily $(KEEP_DAILY) $(if $(filter 1,$(DRY_RUN)),--dry-run)
 
-run: .env db   ## start the web app with auto-reload (http://localhost:8080)
-	$(UV) uvicorn app.main:app --reload
+run: .env db   ## start the web app with auto-reload (http://localhost:8000, PORT=N to change)
+	$(UV) uvicorn app.main:app --reload --port $(PORT)
 
 test: .env db   ## run the tests; tool checks drawn in data/reports/tool-tests.html
 	@$(UV) pytest; status=$$?; echo "tool report: data/reports/tool-tests.html"; exit $$status

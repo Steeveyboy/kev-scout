@@ -3,6 +3,8 @@
 Each function takes an open psycopg connection, like app/tools.py.
 """
 
+from app.epss_history import cve_history
+
 
 def kev_page(conn, q=None, ransomware=False, offset=0, limit=60):
     """KEV entries newest first, with EPSS, for the card grid."""
@@ -134,18 +136,7 @@ def cve_detail(conn, cve_id):
         "SELECT epss, percentile, score_date, model_version FROM epss WHERE cve_id = %s", (cve_id,)
     ).fetchone()
 
-    # epss_history is keyed (score_date, cve_id), so "WHERE cve_id = X" alone would
-    # read the whole table. Instead, look the CVE up once per loaded day: one
-    # primary-key probe each. Thinned days are listed too and simply return no row.
-    history = conn.execute(
-        """
-        SELECT h.score_date, h.epss, h.percentile
-        FROM epss_history_days d
-        JOIN epss_history h ON h.score_date = d.score_date AND h.cve_id = %s
-        ORDER BY h.score_date
-        """,
-        (cve_id,),
-    ).fetchall()
+    history = cve_history(conn, cve_id)
 
     if kev is None and epss is None and not history:
         return None

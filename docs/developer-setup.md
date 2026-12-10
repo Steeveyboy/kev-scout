@@ -75,7 +75,7 @@ uv run --env-file .env scripts/embed.py             # embed new or changed text 
 uv run --env-file .env pytest -q                    # tests (need Postgres + the model APIs)
 
 uv run --env-file .env python -m app.agent "What should I patch first for Fortinet?"
-uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost:8080, API docs at /docs
+uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost:8000, API docs at /docs
 ```
 
 The `Makefile` wraps these: `make help` lists the targets.
