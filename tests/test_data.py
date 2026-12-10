@@ -5,11 +5,13 @@
 
 import datetime
 import os
+import sys
+from pathlib import Path
 
 import psycopg
 import pytest
 
-from app.epss_history import cve_history, loaded_days, scores_on
+from app.epss_history import DAY_STATE, WHOLE_DAY_ABOVE, cve_history, day_state_params, loaded_days, scores_on
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("DATABASE_URL"), reason="DATABASE_URL is not set"
@@ -139,30 +141,40 @@ def test_rows_on_ordinary_days_are_changes(conn):
 
 # Days checked against the old table: the first scored day (a baseline), the first
 # scored day after a run of thinned days, the model change, the first of the
-# unthinned daily days, and the latest day.
+# unthinned daily days, and the latest day. Kinds the data lacks are left out.
 def sample_days(conn, among):
     listed = [d for d in loaded_days(conn) if d["score_date"] in among or d["thinned"]]
     days = [d for d in listed if not d["thinned"]]
-    after_thinned = next(
-        d["score_date"] for d, before in zip(listed[1:], listed) if before["thinned"] and not d["thinned"]
-        and d["score_date"] != days[0]["score_date"]
-    )
-    model_change = next(b["score_date"] for a, b in zip(days, days[1:]) if a["model_version"] != b["model_version"])
-    daily = next(b["score_date"] for a, b in zip(days, days[1:]) if (b["score_date"] - a["score_date"]).days == 1)
-    return sorted({days[0]["score_date"], after_thinned, model_change, daily, days[-1]["score_date"]})
+    if not days:
+        return []
+    pairs = list(zip(days, days[1:]))
+    picks = {
+        days[0]["score_date"],
+        days[-1]["score_date"],
+        next((d["score_date"] for d, before in zip(listed[1:], listed)
+              if before["thinned"] and not d["thinned"] and d["score_date"] != days[0]["score_date"]), None),
+        next((b["score_date"] for a, b in pairs if a["model_version"] != b["model_version"]), None),
+        next((b["score_date"] for a, b in pairs if (b["score_date"] - a["score_date"]).days == 1), None),
+    }
+    return sorted(picks - {None})
 
 
 def test_rebuilt_days_match_the_old_table(conn):
     """The oracle check, on a sample (make compact VERIFY=1 checks every day): scores_on()
     rebuilt from epss_changes gives the same CVEs with exactly the same epss as the day's
     rows in epss_history. Percentiles are exact on the days a CVE's row was stored (the
-    KEV CVEs' history points); in between they are carried, within 0.01."""
+    KEV CVEs' history points), except on a day a backfill rewrote; in between they are
+    carried, within 0.01."""
     if not has_table(conn, "epss_history"):
         pytest.skip("epss_history has been dropped: nothing to compare with")
     kev = [c for (c,) in conn.execute("SELECT cve_id FROM kev ORDER BY cve_id")]
     # Only days the old table holds (row_count > 0): days loaded since are not in it.
     in_old = {d for (d,) in conn.execute("SELECT score_date FROM epss_history_days WHERE row_count > 0")}
-    for day in sample_days(conn, in_old):
+    rewritten = {d for (d,) in conn.execute("SELECT score_date FROM epss_history_days WHERE rewritten_at IS NOT NULL")}
+    days = sample_days(conn, in_old)
+    if not days:
+        pytest.skip("no day is in both stores")
+    for day in days:
         as_of, scores = scores_on(conn, day)
         assert as_of == day
         old = {c: (e, p) for c, e, p in conn.execute(
@@ -180,7 +192,91 @@ def test_rebuilt_days_match_the_old_table(conn):
             row = conn.execute(
                 "SELECT epss, percentile FROM epss_history WHERE score_date = %s AND cve_id = %s", (score_date, cve)
             ).fetchone()
-            assert row == (epss, percentile), (cve, score_date)
+            if score_date in rewritten:
+                assert row[0] == epss and abs(row[1] - percentile) <= 0.0101, (cve, score_date)
+            else:
+                assert row == (epss, percentile), (cve, score_date)
+
+
+def test_long_cve_lists_answer_like_short_ones(conn):
+    """Above WHOLE_DAY_ABOVE ids, scores_on() rebuilds the whole day and picks from it.
+    It must give what the per-CVE lookups give, on a baseline, the model change, a
+    middle day and the latest day. Unknown ids are absent, and a generator works."""
+    days = [d for d in loaded_days(conn) if not d["thinned"]]
+    if not days:
+        pytest.skip("no EPSS history loaded")
+    change = next((b for a, b in zip(days, days[1:]) if a["model_version"] != b["model_version"]), None)
+    picks = {days[0]["score_date"], days[len(days) // 2]["score_date"], days[-1]["score_date"]}
+    if change:
+        picks.add(change["score_date"])
+    for day in sorted(picks):
+        _, full = scores_on(conn, day)
+        ids = sorted(full)[::10] + ["CVE-1999-99999", "CVE-2099-0001"]
+        assert len(ids) > WHOLE_DAY_ABOVE, "too few CVEs to reach the whole-day path"
+        _, long = scores_on(conn, day, (c for c in ids))
+        assert long == {c: full[c] for c in ids if c in full}, day
+        short = {}
+        for i in range(0, len(ids), WHOLE_DAY_ABOVE):
+            short.update(scores_on(conn, day, ids[i:i + WHOLE_DAY_ABOVE])[1])
+        assert short == long, day
+
+
+def ingest_module():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import ingest
+    return ingest
+
+
+def test_storing_the_same_day_again_changes_nothing():
+    """Re-running the daily ingest on the day in epss (store_day from the epss table)
+    stores exactly the rows it stored before. Inside a transaction that is rolled back."""
+    ingest = ingest_module()
+    with psycopg.connect(os.environ["DATABASE_URL"]) as c, c.cursor() as cur:
+        day, model = cur.execute("SELECT score_date, model_version FROM epss LIMIT 1").fetchone()
+        info = "SELECT is_baseline, cves_scored, changes_stored FROM epss_history_days WHERE score_date = %s"
+        before_info = cur.execute(info, (day,)).fetchone()
+        if before_info is None:
+            pytest.skip("the day in epss is not in the history")
+        rows = "SELECT cve_id, epss, percentile FROM epss_changes WHERE score_date = %s ORDER BY cve_id"
+        before = cur.execute(rows, (day,)).fetchall()
+        cur.execute("CREATE TEMP TABLE day_scores AS SELECT cve_id, epss, percentile FROM epss")
+        ingest.store_day(cur, day, model)
+        assert cur.execute(rows, (day,)).fetchall() == before
+        assert cur.execute(info, (day,)).fetchone() == before_info
+        c.rollback()
+
+
+def test_backfill_into_the_past_keeps_later_days():
+    """Loading a day before the first one (synthetic scores: some changed, some gone,
+    some new) stores it as a baseline and rewrites the old first day as a baseline of
+    what it rebuilt to, marked rewritten_at. Every later day rebuilds exactly as before.
+    Inside a transaction that is rolled back."""
+    ingest = ingest_module()
+    with psycopg.connect(os.environ["DATABASE_URL"]) as c, c.cursor() as cur:
+        listed = loaded_days(c)
+        days = [d for d in listed if not d["thinned"]]
+        if not days:
+            pytest.skip("no EPSS history loaded")
+        first, second, last = days[0], days[min(1, len(days) - 1)], days[-1]
+        new_day = listed[0]["score_date"] - datetime.timedelta(days=1)
+        before = {d["score_date"]: scores_on(c, d["score_date"]) for d in (first, second, last)}
+
+        cur.execute("CREATE TEMP TABLE day_scores AS " + DAY_STATE, day_state_params(cur, first["score_date"]))
+        cur.execute("""
+            UPDATE day_scores SET epss = least(epss + 0.001, 1)
+            WHERE cve_id IN (SELECT cve_id FROM day_scores ORDER BY cve_id LIMIT 100)""")
+        cur.execute("DELETE FROM day_scores WHERE cve_id IN (SELECT cve_id FROM day_scores ORDER BY cve_id DESC LIMIT 10)")
+        cur.execute("INSERT INTO day_scores VALUES ('CVE-2099-0001', 0.5, 0.9), ('CVE-2099-0002', 0.01, 0.2)")
+        synthetic = {k: (e, p) for k, e, p in cur.execute("SELECT * FROM day_scores")}
+
+        ingest.store_day(cur, new_day, first["model_version"])
+        assert scores_on(c, new_day) == (new_day, synthetic)
+        for d, answer in before.items():
+            assert scores_on(c, d) == answer, d
+        flags = "SELECT is_baseline, rewritten_at IS NOT NULL FROM epss_history_days WHERE score_date = %s"
+        assert cur.execute(flags, (new_day,)).fetchone() == (True, False)
+        assert cur.execute(flags, (first["score_date"],)).fetchone() == (True, True)
+        c.rollback()
 
 
 def test_thinned_day_answers_from_the_day_before(conn):
@@ -227,3 +323,25 @@ def test_movers_are_complete_and_ranked(conn):
         """
     ).fetchall()
     assert gaps == [] and out_of_order == []
+
+
+def test_reads_fall_back_to_the_old_table_before_compaction():
+    """While a day is not compacted yet (changes_stored NULL), app/epss_history.py reads
+    epss_history, so the pages work between upgrading and make compact. Simulated in a
+    transaction that is rolled back; the answers keep the same CVEs and epss."""
+    with psycopg.connect(os.environ["DATABASE_URL"]) as c:
+        if not has_table(c, "epss_history"):
+            pytest.skip("epss_history has been dropped")
+        day = c.execute("SELECT max(score_date) FROM epss_history_days WHERE row_count > 0").fetchone()[0]
+        if day is None:
+            pytest.skip("the old table has no days")
+        kev = [k for (k,) in c.execute("SELECT cve_id FROM kev")]
+        new = scores_on(c, day, kev)
+        new_history = cve_history(c, "CVE-2021-44228")
+        c.execute("UPDATE epss_history_days SET changes_stored = NULL WHERE score_date = %s", (day,))
+        old = scores_on(c, day, kev)
+        assert old[0] == new[0] and {k: e for k, (e, _) in old[1].items()} == {k: e for k, (e, _) in new[1].items()}
+        old_history = cve_history(c, "CVE-2021-44228")
+        assert len(old_history) >= len(new_history)  # the old store has a point for every day
+        assert {p[0] for p in new_history if p[0] <= day} <= {p[0] for p in old_history}
+        c.rollback()

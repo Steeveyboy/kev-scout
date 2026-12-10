@@ -98,6 +98,10 @@ ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS thinned_at timestamptz;
 ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS is_baseline boolean;
 ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS cves_scored integer;
 ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS changes_stored integer;
+-- Set when a backfill loaded a day just before this one and rewrote this day as a
+-- baseline of what it rebuilt to: its rows then hold carried percentiles (within
+-- PERCENTILE_STEP), not the ones published that day. epss stays exact.
+ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS rewritten_at timestamptz;
 
 -- EPSS history, storing only changes (feature #6 option 3). One row per CVE per
 -- day its score changed versus the previous scored day; epss NULL: the CVE stopped
@@ -297,7 +301,7 @@ def store_day(cur, score_date, model_version, stats=True):
         ON CONFLICT (score_date) DO UPDATE
         SET model_version = EXCLUDED.model_version, is_baseline = EXCLUDED.is_baseline,
             cves_scored = EXCLUDED.cves_scored, changes_stored = EXCLUDED.changes_stored,
-            loaded_at = now(), thinned_at = NULL
+            loaded_at = now(), thinned_at = NULL, rewritten_at = NULL
         """,
         (score_date, model_version, baseline, scored, stored),
     )
@@ -316,7 +320,8 @@ def store_day(cur, score_date, model_version, stats=True):
                     {"day": nxt[0], "baseline": True, "step": PERCENTILE_STEP})
         next_stored = cur.rowcount
         cur.execute(
-            "UPDATE epss_history_days SET is_baseline = true, changes_stored = %s WHERE score_date = %s",
+            "UPDATE epss_history_days SET is_baseline = true, changes_stored = %s, rewritten_at = now()"
+            " WHERE score_date = %s",
             (next_stored, nxt[0]),
         )
         print(f"    {nxt[0]} rewritten as a baseline after {score_date}: {next_stored} rows")
@@ -615,8 +620,9 @@ def print_sizes(conn):
 # Written independently of DAY_STATE (no baseline shortcut: the latest row on or
 # before the day, over all of epss_changes), so it checks that query too.
 # Columns: CVEs only in epss_changes, only in epss_history, epss differs, percentile
-# differs on a row stored that day, percentile off by PERCENTILE_STEP or more (all
-# must be 0); percentile differs at all, and by how much at most (see DAY_DIFF).
+# differs on a row stored that day (not checked on a day a backfill rewrote: it
+# holds carried percentiles), percentile off by PERCENTILE_STEP or more (all must
+# be 0); percentile differs at all, and by how much at most (see DAY_DIFF).
 VERIFY_DAY = """
 WITH s AS (
     SELECT DISTINCT ON (cve_id) cve_id, score_date AS since, epss, percentile
@@ -628,7 +634,7 @@ WITH s AS (
 SELECT count(*) FILTER (WHERE h.cve_id IS NULL AND s.epss IS NOT NULL),
        count(*) FILTER (WHERE h.cve_id IS NOT NULL AND s.epss IS NULL),
        count(*) FILTER (WHERE s.epss <> h.epss),
-       count(*) FILTER (WHERE s.since = %(day)s AND s.percentile <> h.percentile),
+       count(*) FILTER (WHERE s.since = %(day)s AND NOT %(rewritten)s AND s.percentile <> h.percentile),
        count(*) FILTER (WHERE abs(s.percentile - h.percentile) >= %(step)s),
        count(*) FILTER (WHERE s.percentile <> h.percentile),
        coalesce(max(abs(s.percentile - h.percentile)), 0)
@@ -639,14 +645,15 @@ FROM s FULL JOIN h USING (cve_id)
 def verify_epss_changes(conn):
     """Check every day that still has rows in epss_history against epss_changes:
     the same CVEs, exactly the same epss, the same percentile wherever a row was
-    stored that day and within PERCENTILE_STEP everywhere. Read-only. Prints how
+    stored that day (except on days a backfill rewrote, rewritten_at) and within
+    PERCENTILE_STEP everywhere. Read-only. Prints how
     far the carried percentiles drift. Returns the number of days that fail."""
     if conn.execute("SELECT to_regclass('epss_history')").fetchone()[0] is None:
         print("epss_history: no such table, nothing to verify against")
         return 0
     days = conn.execute(
         """
-        SELECT score_date, row_count, cves_scored FROM epss_history_days
+        SELECT score_date, row_count, cves_scored, rewritten_at IS NOT NULL FROM epss_history_days
         WHERE row_count > 0 AND thinned_at IS NULL ORDER BY score_date
         """
     ).fetchall()
@@ -654,9 +661,9 @@ def verify_epss_changes(conn):
     start = time.monotonic()
     bad = drifted = 0
     worst = 0.0
-    for score_date, row_count, cves_scored in days:
+    for score_date, row_count, cves_scored, rewritten in days:
         extra, missing, epss_differ, stored_pct_differ, pct_far, pct_differ, pct_max = conn.execute(
-            VERIFY_DAY, {"day": score_date, "step": PERCENTILE_STEP}
+            VERIFY_DAY, {"day": score_date, "step": PERCENTILE_STEP, "rewritten": rewritten}
         ).fetchone()
         drifted += pct_differ
         worst = max(worst, pct_max)
@@ -725,6 +732,9 @@ def main():
 
     with psycopg.connect(dsn, connect_timeout=30, options="-c lock_timeout=60000") as conn, conn.cursor() as cur:
         cur.execute(SCHEMA)
+        # Committed on its own, so the new tables and columns exist even when the check
+        # below stops the run (the web app needs them to tell it is not compacted yet).
+        conn.commit()
         check_compacted(conn)
         print(f"kev:               {load_kev(cur):>7} rows")
         print(f"epss:              {load_epss(cur):>7} rows")

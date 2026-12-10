@@ -11,13 +11,36 @@ the CVE stopped being scored that day. A baseline day (the first day, and every
 day the EPSS model_version changes) stores every CVE, so no row before the latest
 baseline is needed to rebuild a later day. scripts/ingest.py writes it.
 
-epss is exact for every day. percentile is exact on the day a row was stored and
-carried until the next one, which comes when epss changes or the percentile has
-moved 0.01 or more from the stored value (PERCENTILE_STEP in scripts/ingest.py).
-So a percentile from here is within 0.01 of the published one. The percentile is a
-rank among all CVEs and shifts a little for nearly every CVE every day; storing
-every shift would mean storing nearly every row.
+epss is exact for every day. percentile is carried from a CVE's last stored row
+until the next one, which comes when epss changes or the percentile has moved
+0.01 or more from the stored value (PERCENTILE_STEP in scripts/ingest.py), so a
+percentile from here is within 0.01 of the published one. A stored row holds the
+published percentile of its day, except on a day rewritten by a backfill into
+the past (epss_history_days.rewritten_at): that day keeps what it rebuilt to
+before, carried percentiles included. The percentile is a rank among all CVEs and
+shifts a little for nearly every CVE every day; storing every shift would mean
+storing nearly every row.
+
+Before `make compact` has moved a database over (epss_changes missing, or days
+not yet in it), these functions read the old epss_history table instead, so the
+pages keep working between upgrading the code and compacting. That fallback
+(_legacy and the old queries) can go once every database is compacted.
 """
+
+
+def _legacy(conn):
+    """True while history is only in the old epss_history table (not compacted yet)."""
+    has = conn.execute(
+        "SELECT to_regclass('epss_history') IS NOT NULL, to_regclass('epss_changes') IS NOT NULL"
+    ).fetchone()
+    if not has[0]:
+        return False
+    if not has[1]:
+        return True
+    # changes_stored exists whenever epss_changes does: both come from the same SCHEMA.
+    return conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM epss_history_days WHERE changes_stored IS NULL)"
+    ).fetchone()[0]
 
 # Every CVE's (cve_id, epss, percentile) as of %(day)s, which must be a scored day.
 # The latest row per CVE, read from %(baseline)s, the last baseline on or before
@@ -91,6 +114,10 @@ def scores_on(conn, day, cve_ids=None):
     on or before `day` is the same score), but as_of is part of the contract:
     readers such as the risk index report it, and it must match across storage.
     """
+    if cve_ids is not None:
+        cve_ids = list(cve_ids)  # may be a generator: it is measured and read more than once
+    if _legacy(conn):
+        return _legacy_scores_on(conn, day, cve_ids)
     as_of = conn.execute(AS_OF, {"day": day}).fetchone()[0]
     if as_of is None:
         return None, {}
@@ -113,7 +140,7 @@ def scores_on(conn, day, cve_ids=None):
             ) x
             WHERE x.epss IS NOT NULL
             """,
-            {"ids": list(cve_ids), "day": as_of},
+            {"ids": cve_ids, "day": as_of},
         ).fetchall()
     return as_of, {c: (e, p) for c, e, p in rows}
 
@@ -126,8 +153,10 @@ def cve_history(conn, cve_id):
     and on each baseline day (the first day and each model change, where every
     CVE is stored). So consecutive points can have the same epss. Readers must not
     assume one point per day. The day a CVE stops being scored is stored
-    (epss NULL) but not returned here: its last value is simply the last point.
+    (epss NULL) but not returned here: cve_scored_until() gives that date.
     """
+    if _legacy(conn):
+        return _legacy_cve_history(conn, cve_id)
     # The primary key starts with cve_id: one index range.
     return conn.execute(
         """
@@ -139,10 +168,28 @@ def cve_history(conn, cve_id):
     ).fetchall()
 
 
+def cve_scored_until(conn, cve_id):
+    """The day EPSS stopped scoring this CVE, if it has (its latest row is epss NULL),
+    else None. Its last cve_history() point holds until then, not to the end."""
+    if _legacy(conn):
+        return None  # the old table has no cheap answer; the CVE page then runs to the end
+    row = conn.execute(
+        "SELECT score_date, epss FROM epss_changes WHERE cve_id = %s ORDER BY score_date DESC LIMIT 1",
+        (cve_id,),
+    ).fetchone()
+    return row[0] if row and row[1] is None else None
+
+
 def storage(conn):
     """How much the change-only storage saves, from the per-day counts ingest keeps:
     rows stored in epss_changes, and the CVE-days they stand for (one per CVE per
-    scored day). Returns a dict: days, baselines, rows_stored, cve_days."""
+    scored day). Returns a dict: days, baselines, rows_stored, cve_days. Before
+    compaction it describes the old table (rows stored = CVE-days)."""
+    if _legacy(conn):
+        days, rows = conn.execute(
+            "SELECT count(*) FILTER (WHERE row_count > 0), coalesce(sum(row_count), 0) FROM epss_history_days"
+        ).fetchone()
+        return {"days": days, "baselines": 0, "rows_stored": rows, "cve_days": rows}
     days, baselines, rows, cve_days = conn.execute(
         """
         SELECT count(*) FILTER (WHERE thinned_at IS NULL AND cves_scored > 0),
@@ -152,3 +199,41 @@ def storage(conn):
         """
     ).fetchone()
     return {"days": days, "baselines": baselines, "rows_stored": rows, "cve_days": cve_days}
+
+
+# --- The old storage, read until `make compact` has run (see the module docstring) ---
+
+
+def _legacy_scores_on(conn, day, cve_ids):
+    as_of = conn.execute(
+        """
+        SELECT max(score_date) FROM epss_history_days
+        WHERE score_date <= %s AND thinned_at IS NULL AND row_count > 0
+        """,
+        (day,),
+    ).fetchone()[0]
+    if as_of is None:
+        return None, {}
+    if cve_ids is None:
+        rows = conn.execute(
+            "SELECT cve_id, epss, percentile FROM epss_history WHERE score_date = %s", (as_of,)
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT cve_id, epss, percentile FROM epss_history WHERE score_date = %s AND cve_id = ANY(%s)",
+            (as_of, cve_ids),
+        ).fetchall()
+    return as_of, {c: (e, p) for c, e, p in rows}
+
+
+def _legacy_cve_history(conn, cve_id):
+    # Keyed (score_date, cve_id): one primary-key probe per loaded day.
+    return conn.execute(
+        """
+        SELECT h.score_date, h.epss, h.percentile
+        FROM epss_history_days d
+        JOIN epss_history h ON h.score_date = d.score_date AND h.cve_id = %s
+        ORDER BY h.score_date
+        """,
+        (cve_id,),
+    ).fetchall()

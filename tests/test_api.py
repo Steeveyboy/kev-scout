@@ -188,18 +188,65 @@ def test_epss_trends_series_matches_raw_rows(client, db):
 
 
 def test_epss_trends_movers_match_raw_rows(client, db):
-    """The stored 7-day movers (make movers) agree with the scores of their two days."""
+    """The stored 7-day movers (make movers) agree with the scores of their two days.
+    While the old epss_history table exists, the scores come from it directly, so the
+    check does not share DAY_STATE with the movers step; after it is dropped, from
+    scores_on()."""
     movers = client.get("/api/epss/trends?days=7").json()["movers"]
     assert movers, "no epss_movers rows: run make movers"
     assert len(movers["risers"]) == len(movers["fallers"]) == 10
     changes = [r["change"] for r in movers["risers"]]
     assert changes == sorted(changes, reverse=True)
-    (_, was), (_, now) = (scores_on(db, date.fromisoformat(movers[k])) for k in ("from", "to"))
-    top = movers["risers"][0]
-    assert (top["was"], top["now"]) == (pytest.approx(was[top["cve_id"]][0]), pytest.approx(now[top["cve_id"]][0]))
-    # Nothing rose more than the top riser between the two days.
-    biggest = max(now[c][0] - was[c][0] for c in now.keys() & was.keys())
-    assert top["change"] == pytest.approx(biggest)
+    in_old = db.execute(
+        "SELECT to_regclass('epss_history') IS NOT NULL AND"
+        " (SELECT count(*) FROM epss_history_days WHERE score_date IN (%s, %s) AND row_count > 0) = 2",
+        (movers["from"], movers["to"]),
+    ).fetchone()[0]
+    if in_old:
+        def epss(day, cve):
+            return db.execute(
+                "SELECT epss FROM epss_history WHERE score_date = %s AND cve_id = %s", (day, cve)
+            ).fetchone()[0]
+        for m in movers["risers"][:3] + movers["fallers"][:3]:
+            assert (m["was"], m["now"]) == (
+                pytest.approx(epss(movers["from"], m["cve_id"])), pytest.approx(epss(movers["to"], m["cve_id"])))
+        biggest, smallest = db.execute(
+            """
+            SELECT max(a.epss - b.epss), min(a.epss - b.epss) FROM epss_history a
+            JOIN epss_history b ON b.score_date = %s AND b.cve_id = a.cve_id
+            WHERE a.score_date = %s
+            """,
+            (movers["from"], movers["to"]),
+        ).fetchone()
+    else:
+        (_, was), (_, now) = (scores_on(db, date.fromisoformat(movers[k])) for k in ("from", "to"))
+        top = movers["risers"][0]
+        assert (top["was"], top["now"]) == (pytest.approx(was[top["cve_id"]][0]), pytest.approx(now[top["cve_id"]][0]))
+        moves = [now[c][0] - was[c][0] for c in now.keys() & was.keys()]
+        biggest, smallest = max(moves), min(moves)
+    # Nothing rose more than the top riser, or fell more than the top faller.
+    assert movers["risers"][0]["change"] == pytest.approx(biggest)
+    assert movers["fallers"][0]["change"] == pytest.approx(smallest)
+
+
+def test_cve_api_reports_when_scoring_stopped(client, db):
+    """A CVE whose latest stored row is epss NULL (EPSS stopped scoring it) has
+    history_scored_until set to that day; Log4Shell, still scored, has none."""
+    assert client.get(f"/api/cve/{LOG4SHELL}").json()["history_scored_until"] is None
+    row = db.execute(
+        """
+        SELECT cve_id, score_date FROM (
+            SELECT DISTINCT ON (cve_id) cve_id, score_date, epss FROM epss_changes
+            WHERE cve_id IN (SELECT cve_id FROM epss_changes WHERE epss IS NULL LIMIT 50)
+            ORDER BY cve_id, score_date DESC
+        ) t WHERE epss IS NULL LIMIT 1
+        """
+    ).fetchone()
+    if row is None:
+        pytest.skip("no CVE has stopped being scored")
+    body = client.get(f"/api/cve/{row[0]}").json()
+    assert body["history_scored_until"] == row[1].isoformat()
+    assert all(p["score_date"] < row[1].isoformat() for p in body["history"])
 
 
 def test_epss_trends_storage_counts_rows(client, db):

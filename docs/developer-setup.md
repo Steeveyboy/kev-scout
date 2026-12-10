@@ -113,7 +113,9 @@ make movers        # or: uv run --env-file .env scripts/ingest.py --epss-movers
 
 #### Moving an existing database to change-only history
 
-A database loaded before this change keeps its history in `epss_history`, one row per CVE per day. Until it is moved, `make ingest`, `make backfill` and `make movers` stop with a message asking for `make compact`. Move it once:
+A database loaded before this change keeps its history in `epss_history`, one row per CVE per day. Until it is moved, `make ingest`, `make backfill` and `make movers` stop with a message asking for `make compact` (the ingest still creates the new, empty tables first). The web pages keep working meanwhile: `app/epss_history.py` reads `epss_history` until every day is in `epss_changes`.
+
+**Compact before upgrading a deployment.** A daily ingest job (Compose or the Kubernetes CronJob) running the new code fails every run until the database is compacted. Run `make compact VERIFY=1` against that database first, or right after the upgrade, before the next scheduled ingest. Move it once:
 
 ```bash
 make compact DRY_RUN=1        # how many days and rows would be copied; writes nothing

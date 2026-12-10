@@ -3,7 +3,7 @@
 Each function takes an open psycopg connection, like app/tools.py.
 """
 
-from app.epss_history import cve_history, storage
+from app.epss_history import cve_history, cve_scored_until, storage
 
 
 def kev_page(conn, q=None, ransomware=False, offset=0, limit=60):
@@ -137,6 +137,8 @@ def cve_detail(conn, cve_id):
     ).fetchone()
 
     history = cve_history(conn, cve_id)
+    # Set when EPSS stopped scoring the CVE: the last history point holds until then.
+    scored_until = cve_scored_until(conn, cve_id) if history else None
 
     if kev is None and epss is None and not history:
         return None
@@ -177,6 +179,7 @@ def cve_detail(conn, cve_id):
             "model_version": epss[3],
         },
         "history": [{"score_date": d.isoformat(), "epss": e, "percentile": p} for d, e, p in history],
+        "history_scored_until": scored_until.isoformat() if scored_until else None,
         "history_span": {
             "start": span[0].isoformat() if span[0] else None,
             "end": span[1].isoformat() if span[1] else None,
