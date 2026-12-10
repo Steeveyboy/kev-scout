@@ -145,6 +145,7 @@
 
     <section class="panel">
       <details class="data"><summary>Show the daily numbers</summary><div class="scroll" id="table"></div></details>
+      <p class="chart-note muted" id="storage"></p>
     </section>
 
     <section class="panel movers">
@@ -237,7 +238,19 @@ async function load() {
   chart("chart-p99", series, changes, 220, [{ key: "p99", label: "99th percentile", color: "var(--chart)" }],
     { tick: (v) => `${Math.round(v * 100)}%`, value: (v) => `${pct(v)}%`, max: 1 });
   drawTable(series);
+  drawStorage(body.storage);
   drawMovers(body.movers, 7);
+}
+
+// --- Storage note: history keeps a row only when a score changes (feature #6 option 3) ---
+function drawStorage(st) {
+  if (!st || !st.cve_days) return;
+  const share = (100 * st.rows_stored) / st.cve_days;
+  document.getElementById("storage").textContent =
+    `Storage: the history behind these numbers covers ${fmt.format(st.cve_days)} CVE-days (${st.days} scored days) ` +
+    `but stores ${fmt.format(st.rows_stored)} rows (${share < 1 ? share.toFixed(2) : share.toFixed(1)}%): ` +
+    `a row only when a CVE's score changes, plus every CVE on ${st.baselines} baseline ` +
+    `${st.baselines === 1 ? "day" : "days"} (the first day and each EPSS model change).`;
 }
 
 // --- Tiles: latest day, and the change from the day closest to 30 days before ---------

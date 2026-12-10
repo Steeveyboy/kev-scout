@@ -3,7 +3,7 @@
 Each function takes an open psycopg connection, like app/tools.py.
 """
 
-from app.epss_history import cve_history
+from app.epss_history import cve_history, storage
 
 
 def kev_page(conn, q=None, ransomware=False, offset=0, limit=60):
@@ -201,7 +201,8 @@ def epss_trends(conn, days=7):
     """EPSS across all CVEs: one row of summary numbers per day (epss_history_stats),
     the days the EPSS model changed, and the latest stored risers and fallers over a
     `days`-day window (epss_movers; days is 1, 7 or 30). movers is None until
-    ingest.py --epss-movers has run for that window."""
+    ingest.py --epss-movers has run for that window. storage: rows the history
+    stores against the CVE-days they represent (app/epss_history.py storage())."""
     stats = conn.execute(
         """
         SELECT score_date, model_version, cves, mean, p50, p90, p99, ge_01, ge_10, ge_50, ge_90
@@ -232,4 +233,4 @@ def epss_trends(conn, days=7):
         for _, _, _, direction, c, w, n, ch, kev in rows:
             movers[direction + "s"].append({"cve_id": c, "was": w, "now": n, "change": ch, "in_kev": kev})
 
-    return {"series": series, "model_changes": changes, "movers": movers}
+    return {"series": series, "model_changes": changes, "movers": movers, "storage": storage(conn)}

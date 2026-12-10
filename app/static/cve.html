@@ -116,7 +116,7 @@
         <span class="muted" id="chart-range"></span>
       </div>
       <div id="chart"></div>
-      <details class="data"><summary>Show data</summary><div class="scroll" id="table"></div></details>
+      <details class="data"><summary>Show the changes</summary><div class="scroll" id="table"></div></details>
     </section>
   </div>
 </main>
@@ -245,20 +245,31 @@ function drawEpss(e) {
 // --- Chart --------------------------------------------------------------------------
 // One series, so no legend: the title names it. Hand-drawn SVG, because no page
 // loads a library from the internet (the air-gapped install has none).
+// History stores a point only when the EPSS score changed (feature #6 option 3), so
+// the chart is a step line: each value holds until the next point, and the last one
+// to the end of the loaded history. A dot marks each change.
 const HEIGHT = 300;
 const M = { top: 44, right: 60, bottom: 28, left: 52 };
-const GAP_DAYS = 10;  // a longer gap between points is missing data: break the line there
 
 function setUpChart(body) {
   const chartEl = document.getElementById("chart");
-  const points = body.history.map((p) => ({ ...p, t: toMs(p.score_date) }));
+  // A point whose EPSS equals the one before is not an EPSS change (history also stores
+  // a point when only the percentile moved, and every CVE on a model-change day):
+  // keep only the first of a run.
+  const points = body.history
+    .filter((p, i, all) => i === 0 || p.epss !== all[i - 1].epss)
+    .map((p) => ({ ...p, t: toMs(p.score_date) }));
   if (!points.length) {
-    chartEl.append(el("p", { className: "muted", textContent: "No EPSS history for this CVE in the loaded data." }));
+    chartEl.append(el("p", { className: "muted", textContent: body.epss
+      ? "No EPSS history for this CVE in the loaded data."
+      : "Not scored by EPSS in the loaded history, so there is nothing to chart." }));
     return;
   }
   const span = body.history_span;
+  const changes = points.length - 1;
   document.getElementById("chart-range").textContent =
-    `${points.length} ${points.length === 1 ? "day" : "days"} with a score, ${fmtDate(span.start)} to ${fmtDate(span.end)}`;
+    (changes === 0 ? "No change in this history" : `Changed ${changes} ${changes === 1 ? "time" : "times"} in this history`) +
+    `, ${fmtDate(span.start)} to ${fmtDate(span.end)}`;
   drawTable(points);
   let lastWidth = 0;
   new ResizeObserver(() => {
@@ -283,7 +294,7 @@ const tickLabel = (v, top) => {
 function drawChart(chartEl, width, body, points) {
   chartEl.replaceChildren();
   const span = body.history_span;
-  const t0 = toMs(span.start), t1 = Math.max(toMs(span.end), t0 + 864e5);
+  const t0 = Math.min(toMs(span.start), points[0].t), t1 = Math.max(toMs(span.end), points[points.length - 1].t, t0 + 864e5);
   const top = niceMax(Math.max(...points.map((p) => p.epss)));
   const plotW = width - M.left - M.right, plotH = HEIGHT - M.top - M.bottom;
   const x = (t) => M.left + ((t - t0) / (t1 - t0)) * plotW;
@@ -339,22 +350,23 @@ function drawChart(chartEl, width, body, points) {
   }
   root.append(notesG);
 
-  // The line: 2px, round joins; broken where days are missing.
-  let d = "";
-  points.forEach((p, i) => {
-    const gap = i > 0 && (p.t - points[i - 1].t) / 864e5 > GAP_DAYS;
-    d += `${i === 0 || gap ? "M" : "L"}${x(p.t).toFixed(1)},${y(p.epss).toFixed(1)}`;
-  });
+  // The step line: 2px; flat while the score holds, vertical where it changed,
+  // and on from the last change to the end of the history.
+  let d = `M${x(points[0].t).toFixed(1)},${y(points[0].epss).toFixed(1)}`;
+  points.slice(1).forEach((p) => { d += `H${x(p.t).toFixed(1)}V${y(p.epss).toFixed(1)}`; });
+  d += `H${x(t1).toFixed(1)}`;
   root.append(svg("path", { d, fill: "none", stroke: "var(--chart)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
 
-  // Dots: every point when there are only a few (a single point has no line), plus the end dot.
-  const dot = (p) => svg("circle", { cx: x(p.t), cy: y(p.epss), r: 4, fill: "var(--chart)", stroke: "var(--panel)", "stroke-width": 2 });
-  if (points.length <= 3) points.forEach((p) => root.append(dot(p)));
-  else root.append(dot(points[points.length - 1]));
+  // A dot at every change point; smaller when there are many, so they don't merge.
+  const r = points.length > 60 ? 2.5 : 4;
+  for (const p of points) {
+    root.append(svg("circle", { cx: x(p.t), cy: y(p.epss), r, fill: "var(--chart)", stroke: "var(--panel)", "stroke-width": r > 3 ? 2 : 1 }));
+  }
   const last = points[points.length - 1];
-  root.append(svg("text", { x: x(last.t) + 8, y: y(last.epss) + 4, fill: "var(--text)", "font-size": 12, "font-weight": 600 }, `${pct(last.epss)}%`));
+  root.append(svg("text", { x: x(t1) + 8, y: y(last.epss) + 4, fill: "var(--text)", "font-size": 12, "font-weight": 600 }, `${pct(last.epss)}%`));
 
-  // Hover: a crosshair that snaps to the nearest day, and one tooltip.
+  // Hover: a crosshair at the pointer's day showing the value held then, and one tooltip.
+  // The keyboard steps from change point to change point.
   const cross = svg("line", { y1: M.top, y2: M.top + plotH, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden" });
   const focus = svg("circle", { r: 5, fill: "var(--chart)", stroke: "var(--panel)", "stroke-width": 2, visibility: "hidden" });
   const hit = svg("rect", { x: M.left, y: M.top, width: plotW, height: plotH, fill: "transparent" });
@@ -363,30 +375,39 @@ function drawChart(chartEl, width, body, points) {
   chartEl.append(root, tip);
 
   let current = points.length - 1;
-  const show = (i) => {
+  const iso = (t) => new Date(t).toISOString().slice(0, 10);
+  // i: the change point in effect; t: the day shown (defaults to the change itself).
+  const show = (i, t = points[i].t) => {
     current = i;
-    const p = points[i], px = x(p.t), py = y(p.epss);
+    const p = points[i], next = points[i + 1], px = x(t), py = y(p.epss);
     for (const [k, v] of [["x1", px], ["x2", px]]) cross.setAttribute(k, v);
     focus.setAttribute("cx", px); focus.setAttribute("cy", py);
     cross.setAttribute("visibility", "visible"); focus.setAttribute("visibility", "visible");
+    const long = { weekday: "short", year: "numeric", month: "short", day: "numeric" };
+    const until = next ? `until ${fmtDate(iso(next.t - 864e5))}` : "to the end of the history";
     tip.replaceChildren(el("strong", { textContent: `${pct(p.epss)}%` }), el("br"),
-      el("span", { textContent: fmtDate(p.score_date, { weekday: "short", year: "numeric", month: "short", day: "numeric" }) }), el("br"),
-      el("span", { className: "muted", textContent: `percentile ${pct(p.percentile)}` }));
+      el("span", { textContent: fmtDate(iso(t), long) }), el("br"),
+      el("span", { className: "muted", textContent: `since ${fmtDate(p.score_date)}, ${until}` }), el("br"),
+      el("span", { className: "muted", textContent: `percentile ${pct(p.percentile)} on ${fmtDate(p.score_date)}` }));
     tip.hidden = false;
     const left = px + 12 + tip.offsetWidth > width ? px - 12 - tip.offsetWidth : px + 12;
     tip.style.left = `${left}px`;
     tip.style.top = `${Math.max(0, Math.min(py - tip.offsetHeight / 2, HEIGHT - tip.offsetHeight))}px`;
   };
   const hide = () => { cross.setAttribute("visibility", "hidden"); focus.setAttribute("visibility", "hidden"); tip.hidden = true; };
-  const nearest = (t) => {
-    let lo = 0, hi = points.length - 1;
-    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (points[mid].t < t) lo = mid; else hi = mid; }
-    return t - points[lo].t <= points[hi].t - t ? lo : hi;
+  // The last change point on or before day t (the first point, before the history starts).
+  const inEffect = (t) => {
+    let i = 0;
+    while (i + 1 < points.length && points[i + 1].t <= t) i++;
+    return i;
   };
   hit.addEventListener("pointermove", (ev) => {
     const box = root.getBoundingClientRect();
     const px = ((ev.clientX - box.left) / box.width) * width;
-    show(nearest(t0 + ((px - M.left) / plotW) * (t1 - t0)));
+    // Snap to a whole day, inside the history.
+    const t = Math.round((t0 + ((px - M.left) / plotW) * (t1 - t0)) / 864e5) * 864e5;
+    const day = Math.max(points[0].t, Math.min(t1, t));
+    show(inEffect(day), day);
   });
   hit.addEventListener("pointerleave", hide);
   root.addEventListener("focus", () => show(current));
@@ -399,12 +420,13 @@ function drawChart(chartEl, width, body, points) {
   });
 }
 
-// Every value the chart shows, newest first: the tooltip is never the only way to read one.
+// Every change the chart shows, newest first: the tooltip is never the only way to read one.
 function drawTable(points) {
   const rows = [...points].reverse().map((p) => el("tr", {},
     el("td", { textContent: p.score_date }), el("td", { textContent: `${pct(p.epss)}%` }), el("td", { textContent: pct(p.percentile) })));
   document.getElementById("table").append(el("table", {},
-    el("thead", {}, el("tr", {}, el("th", { textContent: "Date" }), el("th", { textContent: "EPSS" }), el("th", { textContent: "Percentile" }))),
+    el("thead", {}, el("tr", {}, el("th", { textContent: "Changed on" }), el("th", { textContent: "EPSS" }),
+      el("th", { textContent: "Percentile that day" }))),
     el("tbody", {}, ...rows)));
 }
 
