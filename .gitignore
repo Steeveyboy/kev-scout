@@ -232,3 +232,5 @@ evals/results/
 
 # Tool test report (tests/tool_report.py)
 data/reports/
+
+.claude/worktrees
