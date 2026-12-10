@@ -5,8 +5,10 @@
 
 import json
 import os
+import re
 import urllib.error
 from contextlib import asynccontextmanager
+from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
@@ -117,6 +119,26 @@ def kev_stats():
     """Headline numbers and horoscope data for the dashboard."""
     with pool.connection(timeout=10) as conn:
         return dashboard.stats(conn)
+
+
+@app.get("/api/digest")
+def digest(since: str | None = None):
+    """What changed: new and delisted KEV entries since the previous ingest run (or since
+    `since`, YYYY-MM-DD), the latest 1-day EPSS risers, and KEV due dates coming up."""
+    since_date = None
+    if since is not None:
+        # fromisoformat alone also takes "20261201" and week dates; ask for one plain format.
+        try:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", since):
+                raise ValueError
+            since_date = date.fromisoformat(since)
+        except ValueError:
+            raise HTTPException(400, "since must be a date, YYYY-MM-DD")
+        # A day of slack: the browser's date can be ahead of the server's (time zones).
+        if since_date > date.today() + timedelta(days=1):
+            raise HTTPException(400, "since is in the future")
+    with pool.connection(timeout=10) as conn:
+        return dashboard.digest(conn, since_date)
 
 
 @app.get("/epss", include_in_schema=False)

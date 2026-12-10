@@ -18,6 +18,11 @@ epss_history, and commits each day, so it can be stopped and re-run):
 Backfill never uses the network: fetch-data.sh downloads, ingest.py only reads
 local files, so the air-gapped profile can backfill from files carried in.
 
+Every normal run is recorded in ingest_runs, and each KEV ID's first sighting
+in kev_seen, so the "What changed" digest (/api/digest) can list new KEV
+entries. The first run on an empty kev_seen records the whole catalog as the
+baseline instead of reporting it all as new.
+
 Thin old history to one day a week (off by default): keep every day for the
 last 90 days and only Mondays before that.
 
@@ -141,9 +146,45 @@ CREATE TABLE IF NOT EXISTS attack_techniques (
 );
 """
 
+# The "What changed" digest's tables. Part of SCHEMA; kept as its own string so the
+# tests can create just these tables without running the rest of the schema.
+CHANGES_SCHEMA = """
+-- One row per normal ingest run (not the --epss-* modes). Written in the run's own
+-- transaction, so a failed run leaves no row.
+CREATE TABLE IF NOT EXISTS ingest_runs (
+    id              integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    started_at      timestamptz NOT NULL DEFAULT now(),
+    finished_at     timestamptz,
+    kev_count       integer NOT NULL,
+    kev_catalog     text,              -- catalogVersion from the KEV file
+    epss_score_date date,
+    new_kev_count   integer NOT NULL DEFAULT 0,
+    delisted_count  integer NOT NULL DEFAULT 0,
+    baseline        boolean NOT NULL DEFAULT false  -- true: the first run, everything recorded as already known
+);
 
-def load_kev(cur):
-    catalog = json.loads(KEV_FILE.read_text())
+-- Every KEV ID any run has seen, and when it first appeared. The kev table is
+-- replaced on every run, so this is the only memory of earlier catalogs.
+-- Name fields are copied at first sight so a delisted entry can still be shown.
+CREATE TABLE IF NOT EXISTS kev_seen (
+    cve_id             text PRIMARY KEY,
+    first_seen         timestamptz NOT NULL,
+    first_run          integer NOT NULL REFERENCES ingest_runs (id),
+    baseline           boolean NOT NULL,  -- seen in the first run: not reported as new
+    vendor_project     text NOT NULL,
+    product            text NOT NULL,
+    vulnerability_name text NOT NULL,
+    delisted_run       integer REFERENCES ingest_runs (id),  -- set while the ID is missing from KEV
+    delisted_at        timestamptz
+);
+CREATE INDEX IF NOT EXISTS kev_seen_first_run_idx ON kev_seen (first_run);
+"""
+SCHEMA += CHANGES_SCHEMA
+
+
+def load_kev(cur, path=KEV_FILE):
+    """Replace kev with the catalog in `path`. Returns (rows loaded, catalogVersion)."""
+    catalog = json.loads(Path(path).read_text())
     rows = [
         (
             v["cveID"],
@@ -164,7 +205,52 @@ def load_kev(cur):
     cur.executemany(
         "INSERT INTO kev VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)", rows
     )
-    return len(rows)
+    return len(rows), catalog.get("catalogVersion")
+
+
+def record_kev_changes(cur, kev_count, catalog_version=None):
+    """Compare the kev just loaded with kev_seen; record the run and what changed.
+
+    Call it in the same transaction as load_kev. Returns (run id, new, delisted,
+    baseline). New: IDs never seen before. Delisted: IDs seen before and now
+    missing; one that comes back is no longer delisted, and not new either.
+    The first run (kev_seen empty) marks everything as baseline, so it reports
+    nothing as new. Re-running with the same KEV file changes nothing.
+    """
+    baseline = cur.execute("SELECT NOT EXISTS (SELECT 1 FROM kev_seen)").fetchone()[0]
+    run_id = cur.execute(
+        "INSERT INTO ingest_runs (kev_count, kev_catalog, baseline) VALUES (%s, %s, %s) RETURNING id",
+        (kev_count, catalog_version, baseline),
+    ).fetchone()[0]
+    # Back in the catalog after being delisted.
+    cur.execute(
+        """
+        UPDATE kev_seen s SET delisted_run = NULL, delisted_at = NULL
+        WHERE s.delisted_run IS NOT NULL AND EXISTS (SELECT 1 FROM kev k WHERE k.cve_id = s.cve_id)
+        """
+    )
+    cur.execute(
+        """
+        INSERT INTO kev_seen (cve_id, first_seen, first_run, baseline, vendor_project, product, vulnerability_name)
+        SELECT cve_id, now(), %s, %s, vendor_project, product, vulnerability_name FROM kev
+        ON CONFLICT (cve_id) DO NOTHING
+        """,
+        (run_id, baseline),
+    )
+    new = 0 if baseline else cur.rowcount
+    cur.execute(
+        """
+        UPDATE kev_seen s SET delisted_run = %s, delisted_at = now()
+        WHERE s.delisted_run IS NULL AND NOT EXISTS (SELECT 1 FROM kev k WHERE k.cve_id = s.cve_id)
+        """,
+        (run_id,),
+    )
+    delisted = cur.rowcount
+    cur.execute(
+        "UPDATE ingest_runs SET new_kev_count = %s, delisted_count = %s WHERE id = %s",
+        (new, delisted, run_id),
+    )
+    return run_id, new, delisted, baseline
 
 
 def load_epss(cur):
@@ -518,13 +604,23 @@ def main():
 
     with psycopg.connect(dsn, connect_timeout=30, options="-c lock_timeout=60000") as conn, conn.cursor() as cur:
         cur.execute(SCHEMA)
-        print(f"kev:               {load_kev(cur):>7} rows")
+        kev_count, catalog_version = load_kev(cur)
+        print(f"kev:               {kev_count:>7} rows")
+        run_id, new, delisted, baseline = record_kev_changes(cur, kev_count, catalog_version)
+        if baseline:
+            print(f"kev_seen:          {kev_count:>7} IDs recorded as the baseline (run {run_id}); later runs report what is new")
+        else:
+            print(f"kev changes:       {new:>7} new, {delisted} delisted (run {run_id})")
         print(f"epss:              {load_epss(cur):>7} rows")
         score_date, count = append_epss_history(cur)
         print(f"epss_history:      {count:>7} rows for {score_date}")
         if caught_up := fill_missing_stats(conn):
             print(f"epss_history_stats: caught up {caught_up} earlier days")
         print(f"attack_techniques: {load_attack(cur):>7} rows")
+        cur.execute(
+            "UPDATE ingest_runs SET epss_score_date = %s, finished_at = clock_timestamp() WHERE id = %s",
+            (score_date, run_id),
+        )
 
 
 if __name__ == "__main__":

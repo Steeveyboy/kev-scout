@@ -80,6 +80,25 @@ uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost
 
 The `Makefile` wraps these: `make help` lists the targets.
 
+### What changed (the digest)
+
+The panel at the top of `/dashboard` and `GET /api/digest` list what the latest ingest changed: new KEV entries, delisted ones, the day's biggest EPSS risers, and KEV due dates in the next 14 days (plus how many are overdue).
+
+Every `ingest.py` run records itself in `ingest_runs` and each KEV ID's first sighting in `kev_seen`. The first run on a database records the whole catalog as the baseline, so it lists nothing as new; from the next run on, the digest shows what appeared since the run before. Re-running ingest with the same KEV file reports nothing new.
+
+```bash
+make ingest                                         # prints "kev changes: N new, M delisted (run K)"
+make movers                                         # fills the EPSS jumps; without it they are missing or stale
+curl -s localhost:8000/api/digest | python -m json.tool
+curl -s "localhost:8000/api/digest?since=2026-11-01" | python -m json.tool   # first seen on or after a date
+```
+
+With `since`, entries from the baseline run count from CISA's `dateAdded`, since tracking began with them. A bad or future date answers 400.
+
+```sql
+SELECT id, started_at, kev_count, new_kev_count, delisted_count, baseline FROM ingest_runs ORDER BY id DESC LIMIT 5;
+```
+
 ### EPSS history (optional)
 
 Every `ingest.py` run appends that day's EPSS scores to `epss_history`. To also load past days:
