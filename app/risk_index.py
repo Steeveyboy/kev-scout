@@ -506,3 +506,28 @@ def report(conn, day=None):
                       "the expected number of these CVEs exploited in the next 30 days, if EPSS is right.")
     return {"date": day_s, "headline": headline, "paragraphs": paragraphs, "facts": facts,
             "disclaimer": "Not security advice."}
+
+
+# --- The analyst's note (feature #22) ---------------------------------------------------------
+
+def analyst_note(conn, index_id, day):
+    """The stored analyst note for one day (written by scripts/index_report.py), or None:
+    no note for that day, or the index_reports table not created yet."""
+    if not conn.execute("SELECT to_regclass('index_reports') IS NOT NULL").fetchone()[0]:
+        return None
+    row = conn.execute(
+        """
+        SELECT text, reasons, check_result, revised, model, created_at, tool_calls
+        FROM index_reports WHERE index_id = %s AND score_date = %s
+        """,
+        (index_id, day),
+    ).fetchone()
+    if row is None:
+        return None
+    text, reasons, check, revised, model, created_at, calls = row
+    return {
+        "text": text, "reasons": reasons, "status": check.get("status"), "revised": revised,
+        "check": {k: check.get(k) for k in ("ok", "unknown_cves", "mismatched", "unpaired", "numbers_checked", "first_draft")},
+        "model": model, "created_at": created_at.isoformat(),
+        "tools": [c["tool"] for c in calls],
+    }

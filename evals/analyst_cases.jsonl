@@ -1,0 +1,8 @@
+{"id": "split-2026-06-15", "date": "2026-06-15", "traps": ["split", "addition"], "note": "EPSS model change: the level is held; must say split / model change, not rally or crash"}
+{"id": "halt-2026-11-25", "date": "2026-11-25", "traps": ["halt"], "note": "first halted day: a feed anomaly, not a crash"}
+{"id": "halt-end-2026-12-01", "date": "2026-12-01", "traps": ["halt", "addition"], "note": "first day after the halt, 16 IPOs: the move covers the halted days; the divisor absorbed the IPOs"}
+{"id": "rescoring-2026-09-24", "date": "2026-09-24", "traps": [], "note": "monthly re-scoring, -2.77%"}
+{"id": "rescoring-2026-10-25", "date": "2026-10-25", "traps": [], "note": "monthly re-scoring, +2.77%"}
+{"id": "move-2026-06-29", "date": "2026-06-29", "traps": [], "note": "largest weekly move, +1.11%"}
+{"id": "move-2026-07-27", "date": "2026-07-27", "traps": [], "note": "weekly move, +0.94%"}
+{"id": "ipos-2026-08-31", "date": "2026-08-31", "traps": ["addition"], "note": "12 IPOs on a quiet day: the divisor absorbed them"}

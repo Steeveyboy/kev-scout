@@ -153,9 +153,13 @@ def index_overview():
 
 @app.get("/api/index/report")
 def index_report(day: date | None = None):
-    """The templated market report for `day` (default: the latest computed day)."""
+    """The templated market report for `day` (default: the latest computed day), and
+    the analyst's note beside it when scripts/index_report.py wrote one for that day
+    ("analyst": null otherwise), with its grounding-check result."""
     with pool.connection(timeout=10) as conn:
         body = risk_index.report(conn, day)
+        if body is not None:
+            body["analyst"] = risk_index.analyst_note(conn, "kev", body["date"])
     if body is None:
         raise HTTPException(404, "no index computed for that day (run make index)")
     return body

@@ -200,6 +200,26 @@ CREATE TABLE IF NOT EXISTS attack_techniques (
 );
 """
 
+# The index analyst's notes (feature #22). Written by scripts/index_report.py, which
+# calls the LLM and so lives outside this file; only the table is created here. Kept as
+# its own string so that script can create just this table without running all of SCHEMA.
+INDEX_REPORTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS index_reports (
+    index_id     text NOT NULL,
+    score_date   date NOT NULL,
+    text         text NOT NULL,              -- the analyst's note, failed items marked [unverified]
+    reasons      text[] NOT NULL DEFAULT '{}',  -- why the day was picked: big move, split, halt end, IPOs, rebalance
+    facts        jsonb NOT NULL,             -- what the analyst was given and every tool result it saw
+    tool_calls   jsonb NOT NULL,             -- [{tool, arguments}] in order, both passes
+    model        text NOT NULL,
+    check_result jsonb NOT NULL,             -- app/check.py check_grounding() of the final text, plus status
+    revised      boolean NOT NULL DEFAULT false,  -- the first draft failed the check and was rewritten once
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (index_id, score_date)
+);
+"""
+SCHEMA += INDEX_REPORTS_SCHEMA
+
 
 def load_kev(cur):
     catalog = json.loads(KEV_FILE.read_text())

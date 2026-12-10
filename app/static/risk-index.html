@@ -93,6 +93,13 @@
   .report p { margin: 0 0 8px; }
   .report-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
   .report-head select { font: inherit; font-size: .85rem; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 3px 6px; }
+  .analyst { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .analyst .note { white-space: pre-wrap; margin: 6px 0 8px; }
+  .analyst .note a { color: var(--accent); }
+  .analyst .unverified-mark { color: var(--error); font-weight: 600; }
+  .analyst .meta { font-size: .8rem; color: var(--muted); }
+  .badge { display: inline-block; font-size: .72rem; font-weight: 600; letter-spacing: .03em; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; margin-left: 6px; text-transform: none; }
+  .badge.checked { color: var(--s1); } .badge.revised { color: var(--accent); } .badge.unverified { color: var(--error); }
   .kicker { font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
   .disclaimer { font-weight: 600; color: var(--accent); font-size: .85rem; }
   .sectors { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
@@ -134,6 +141,7 @@
       </div>
       <h2 id="report-headline"></h2>
       <div id="report-body"></div>
+      <div class="analyst" id="analyst" hidden></div>
       <p class="disclaimer" style="margin: 8px 0 0">Not security advice.</p>
     </section>
 
@@ -362,7 +370,11 @@ function setupReport(kev) {
   const sel = document.getElementById("report-day");
   for (const p of [...kev].reverse()) sel.append(el("option", { value: p.score_date, textContent: p.score_date }));
   sel.addEventListener("change", () => showReport(sel.value));
-  showReport(kev[kev.length - 1].score_date);
+  // /index?day=YYYY-MM-DD opens that day's report (a link to an analyst note, say).
+  const asked = new URLSearchParams(location.search).get("day");
+  const start = kev.some((p) => p.score_date === asked) ? asked : kev[kev.length - 1].score_date;
+  sel.value = start;
+  showReport(start);
 }
 
 async function showReport(day) {
@@ -372,9 +384,50 @@ async function showReport(day) {
     document.getElementById("report-date").textContent = fmtDate(r.date, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
     document.getElementById("report-headline").textContent = r.headline;
     body.replaceChildren(el("p", { textContent: r.paragraphs.join(" ") }));
+    showAnalyst(r.analyst);
   } catch (err) {
+    showAnalyst(null);
     body.replaceChildren(el("p", { className: "muted", textContent: `Could not load the report (${err.message}).` }));
   }
+}
+
+// The analyst's note (feature #22): written by scripts/index_report.py on days with a big
+// move or an event, checked in code against the tool results it was written from.
+const BADGE_TEXT = {
+  checked: "checked",
+  revised: "revised",
+  unverified: "unverified",
+};
+const BADGE_TITLE = {
+  checked: "Every CVE ID and number in the note was found in the tool results.",
+  revised: "The first draft failed the check; the rewrite passed.",
+  unverified: "The rewrite still failed the check; the failed items are marked [unverified].",
+};
+function noteText(text) {
+  // Plain text: drop markdown bold markers, link CVE IDs, highlight [unverified].
+  const parts = text.replace(/\*\*/g, "").split(/(CVE-\d{4}-\d{4,}|\[unverified\])/i);
+  return parts.map((p) =>
+    /^CVE-\d{4}-\d{4,}$/i.test(p) ? el("a", { href: `/cve/${p.toUpperCase()}`, textContent: p })
+    : p === "[unverified]" ? el("span", { className: "unverified-mark", textContent: p })
+    : document.createTextNode(p));
+}
+function showAnalyst(a) {
+  const box = document.getElementById("analyst");
+  if (!a) { box.hidden = true; box.replaceChildren(); return; }
+  const c = a.check || {};
+  const failed = (c.unknown_cves || []).length + (c.mismatched || []).length + (c.unpaired || []).length;
+  const meta = [
+    `Written by ${a.model} with ${a.tools.length} tool call${a.tools.length === 1 ? "" : "s"}; picked for: ${(a.reasons || []).join("; ")}.`,
+    `Check: ${c.numbers_checked} number${c.numbers_checked === 1 ? "" : "s"} and every CVE ID compared with the tool results` +
+      (failed ? `, ${failed} not found there.` : ", all found."),
+    "The templated report above is computed; this note is written by a model.",
+  ];
+  box.replaceChildren(
+    el("span", { className: "kicker" }, "Analyst note",
+      el("span", { className: `badge ${a.status}`, title: BADGE_TITLE[a.status] || "", textContent: BADGE_TEXT[a.status] || a.status })),
+    el("p", { className: "note" }, ...noteText(a.text)),
+    el("p", { className: "meta", textContent: meta.join(" ") }));
+  box.hidden = false;
 }
 
 // --- Line chart ------------------------------------------------------------------------

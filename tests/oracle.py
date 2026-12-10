@@ -133,3 +133,42 @@ EXPECTED_SECTORS = {
     "CVE-2023-20198": "network",    # Cisco IOS XE
     "CVE-2023-34362": "enterprise", # MOVEit Transfer
 }
+
+
+# --- Index analyst tools (feature #22) ---------------------------------------------------
+
+
+def expected_kev_added(rows, day, since=None):
+    """KEV entries added on `day`, or after `since` up to `day`, from load_rows(), sorted
+    like kev_added (date added, then CVE ID)."""
+    from datetime import timedelta
+
+    start = since or day - timedelta(days=1)
+    hits = [r for r in rows if start < r["date_added"] <= day]
+    return sorted(hits, key=lambda r: (r["date_added"], r["cve_id"]))
+
+
+def expected_kev_events(days, kev_added, scores, halt_days):
+    """{date: {"halted", "split", "additions"}} for the KEV Blue Chip, from the raw
+    inputs of load_index_inputs(), walking the days the way expected_kev_levels does:
+
+    - halted: the day is in halt_days.
+    - split: the EPSS model version differs from the last computed day's.
+    - additions: KEV entries that join at this day's close: added on or before it,
+      scored that day, and not yet members. The first day is the base, not an addition.
+    """
+    out, basket = {}, set()
+    prev_model = None
+    for d, model in days:
+        if d in halt_days:
+            out[d] = {"halted": True, "split": False, "additions": set()}
+            continue
+        if d not in scores:
+            continue
+        s = scores[d]
+        joining = {c for c, added in kev_added.items() if added <= d and c in s} - basket
+        out[d] = {"halted": False, "split": prev_model is not None and model != prev_model,
+                  "additions": joining if prev_model is not None else set()}
+        basket |= joining
+        prev_model = model
+    return out

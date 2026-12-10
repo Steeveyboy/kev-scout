@@ -129,18 +129,19 @@ TOOL_FUNCTIONS = {
 
 
 def without_conn(inputs):
-    """Leave the database connection out of the traced inputs."""
-    return {k: v for k, v in inputs.items() if k != "conn"}
+    """Leave the database connection (and the tool tables, which are code) out of the traced inputs."""
+    return {k: v for k, v in inputs.items() if k not in ("conn", "functions", "tools")}
 
 
 @traceable(run_type="llm", metadata={"ls_provider": "openai", "ls_model_name": CHAT_MODEL})
-def chat(messages):
-    """One OpenAI-style chat completion. Returns the assistant message."""
+def chat(messages, tools=TOOLS):
+    """One OpenAI-style chat completion. Returns the assistant message.
+    tools: the tool definitions offered to the model (default: the /ask tools)."""
     body = json.dumps(
         {
             "model": CHAT_MODEL,
             "messages": messages,
-            "tools": TOOLS,
+            "tools": tools,
             "stream": False,
             "temperature": 0,
         }
@@ -156,8 +157,8 @@ def chat(messages):
 
 
 @traceable(run_type="tool", process_inputs=without_conn)
-def run_tool(conn, name, arguments):
-    func = TOOL_FUNCTIONS.get(name)
+def run_tool(conn, name, arguments, functions=TOOL_FUNCTIONS):
+    func = functions.get(name)
     if func is None:
         return {"error": f"unknown tool {name!r}"}
     try:
@@ -186,19 +187,23 @@ def last_event_data(events):
 
 
 @traceable(run_type="chain", name="kev-scout", process_inputs=without_conn, reduce_fn=last_event_data)
-def ask_events(conn, question):
+def ask_events(conn, question, tools=TOOLS, functions=TOOL_FUNCTIONS, prompt=None, max_steps=MAX_STEPS):
     """Run the agent loop, yielding (event, data) as it goes.
 
     Events: tool_call, tool_result, token (the answer text), done.
+
+    The defaults are the /ask agent. Another agent (app/analyst.py) passes its own
+    tool definitions, the functions behind them, a system prompt (a string; None
+    means /ask's system_prompt(conn)) and a step budget.
     """
     messages = [
-        {"role": "system", "content": system_prompt(conn)},
+        {"role": "system", "content": system_prompt(conn) if prompt is None else prompt},
         {"role": "user", "content": question},
     ]
     trace = []
 
-    for _ in range(MAX_STEPS):
-        message = chat(messages)
+    for _ in range(max_steps):
+        message = chat(messages, tools)
         tool_calls = message.get("tool_calls") or []
 
         # Send back only the standard fields; some providers reject extras
@@ -225,7 +230,7 @@ def ask_events(conn, question):
             if not isinstance(arguments, dict):
                 arguments = {}
             yield "tool_call", {"tool": name, "arguments": arguments}
-            result = run_tool(conn, name, arguments)
+            result = run_tool(conn, name, arguments, functions)
             yield "tool_result", {"tool": name, "result": result}
             trace.append({"tool": name, "arguments": arguments, "result": result})
             messages.append(

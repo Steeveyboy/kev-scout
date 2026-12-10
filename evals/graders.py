@@ -27,13 +27,9 @@ import json
 import re
 from datetime import date, timedelta
 
+from app.check import CVE_RE, cves_in, probabilities_in  # shared with the app's answer check
 from app.tools import epss_score, filter_kev, prioritize
 
-CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
-# A probability as the model might write it: 0.944, .94, 94.4%, 100 %.
-# A bare integer is not one ("1." in a numbered list must not count as 1.0).
-# The percentage branch goes first, or "99.9%" is read as the decimal 99.9.
-PROBABILITY_RE = re.compile(r"(\d+(?:\.\d+)?\s*%|\d*\.\d+)")
 NOT_FOUND_RE = re.compile(
     r"not found|no (?:epss |matching )?(?:data|record|score|entry|entries|result|match|information|vulnerabilit)"
     r"|(?:does not|doesn't|did not|didn't) (?:exist|appear|return|have)|could(?:n't| not) find|unable to find"
@@ -105,10 +101,6 @@ def recent_reference(conn, case):
         "required": [cve for cve, added in rows if added >= required_since],
         "allowed": [cve for cve, _ in rows],
     }
-
-
-def cves_in(text):
-    return {m.upper() for m in CVE_RE.findall(text or "")}
 
 
 def cves_in_order(text):
@@ -186,15 +178,6 @@ def order(outputs, ref):
         return None
     named = [c for c in cves_in_order(outputs["answer"]) if c in ref["required"]]
     return 1.0 if named == [c for c in ref["required"] if c in named] else 0.0
-
-
-def probabilities_in(text):
-    """Every probability-looking number in the text, as a fraction 0..1."""
-    values = []
-    for m in PROBABILITY_RE.findall(text or ""):
-        number = float(m.rstrip("% ").strip())
-        values.append(number / 100 if m.strip().endswith("%") else number)
-    return [v for v in values if 0 <= v <= 1]
 
 
 def epss_value(outputs, ref):
