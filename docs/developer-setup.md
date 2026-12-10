@@ -105,15 +105,15 @@ SELECT id, started_at, kev_count, new_kev_count, delisted_count, baseline FROM i
 
 ### EPSS history (optional)
 
-Every `ingest.py` run appends that day's EPSS scores to `epss_history`. To also load past days:
+Every `ingest.py` run adds that day's EPSS scores to the history, `epss_changes`. It stores only what changed since the day before: a row for each CVE whose score moved (about 1% a day), plus every CVE on a baseline day (the first day, and the day a new EPSS model ships). Read it through `app/epss_history.py`. To also load past days:
 
 ```bash
 make backfill                          # last 90 days: download, then load
 EPSS_HISTORY_DAYS=30 make backfill     # fewer days
-make backfill EPSS_HISTORY_WEEKS=13    # one day a week: the 13 most recent Mondays (~1/7 of the rows)
+make backfill EPSS_HISTORY_WEEKS=13    # one day a week: the 13 most recent Mondays
 ```
 
-Downloads go to `data/raw/epss/history/` (~2.8 MB a day) and are skipped if already there. The load skips days already in the database and commits one day at a time, so it is safe to stop and re-run. It needs no internet: only `fetch-data.sh` does.
+Downloads go to `data/raw/epss/history/` (~2.8 MB a day) and are skipped if already there. The load skips days already in the database and commits one day at a time, so it is safe to stop and re-run. A day older than days already loaded is fine: the day after it is rewritten as a full copy (a baseline), so it and every later day read back exactly as before. It needs no internet: only `fetch-data.sh` does.
 
 To free the disk as it goes, delete each file once its day is in the database:
 
@@ -124,41 +124,49 @@ uv run --env-file .env scripts/ingest.py --epss-backfill --delete-loaded   # fil
 
 Files are deleted only after their day commits; a day that fails to load keeps its file. The next `make backfill` downloads deleted days again (fetch cannot see the database), and the load skips and deletes them, so leave `DELETE_LOADED` off if you re-run often.
 
-Size: each day is ~350–420k rows at about 100 bytes a row with its index (measured: 62 B table + 41 B index), so roughly 40 MB a day: 90 days is about 4 GB, and a year of daily history about 12 GB.
+Size: a baseline day is ~400k rows; an ordinary day stores ~4-8k rows (a week apart, ~25-45k). Measured on 2026 (125 scored days, 47M CVE-days): 3.85M rows, 459 MB with its index, where the old one-row-per-CVE-per-day table took 11 GB.
 
-After a backfill into the past, rebuild the index. Inserting older days after newer ones splits index pages in half, and the 2026 backfill left the index at 70 B a row instead of 41:
+Each ingest and backfill also writes one row of summary numbers per day to `epss_history_stats`, which the EPSS trends page (`/epss`) reads.
 
-```sql
-REINDEX TABLE epss_history;   -- blocks writes while it runs; needs free disk for the new index
-```
-
-Each ingest and backfill also writes one row of summary numbers per day to `epss_history_stats`, which the EPSS trends page (`/epss`) reads. The first `make ingest` after that table was added computes it for every day already loaded: about 1.5 minutes for a year.
-
-The page's biggest risers and fallers come from `epss_movers`, which a separate step fills. Run it daily, after the ingest (about 2 seconds):
+The page's biggest risers and fallers come from `epss_movers`, which a separate step fills. Run it daily, after the ingest (about 5 seconds):
 
 ```bash
 make movers        # or: uv run --env-file .env scripts/ingest.py --epss-movers
 ```
 
-To keep history small, thin old days to one a week. It keeps every day for the last 90 days and only Mondays before that (on a year of daily data: 213 of 338 days removed). A thinned day stays listed in `epss_history_days` (`thinned_at` set), so the backfill does not load it again:
+#### Moving an existing database to change-only history
+
+A database loaded before this change keeps its history in `epss_history`, one row per CVE per day. Until it is moved, `make ingest`, `make backfill` and `make movers` stop with a message asking for `make compact` (the ingest still creates the new, empty tables first). The web pages keep working meanwhile: `app/epss_history.py` reads `epss_history` until every day is in `epss_changes`.
+
+**Compact before upgrading a deployment.** A daily ingest job (Compose or the Kubernetes CronJob) running the new code fails every run until the database is compacted. Run `make compact VERIFY=1` against that database first, or right after the upgrade, before the next scheduled ingest. Move it once:
 
 ```bash
-make thin DRY_RUN=1                    # show what would go
-make thin                              # KEEP_DAILY=90 by default
+make compact DRY_RUN=1        # how many days and rows would be copied; writes nothing
+make compact VERIFY=1         # copy day by day (resumable), then check every day against epss_history
 ```
 
-Thinning frees space for new rows but does not shrink the files; run `VACUUM FULL epss_history;` afterwards to give the disk back (it locks the table while it rewrites it).
+`make compact` copies oldest day first, one transaction per day, and skips days already copied, so it can be stopped and re-run. It only reads `epss_history`. `VERIFY=1` rebuilds every day from `epss_changes` and compares it with `epss_history`: the same CVEs and identical EPSS scores, or it exits with an error naming the day. On the thinned 2026 copy (125 scored days) compacting took 5 minutes and verifying 2-3 minutes; a database with every day of the year loaded has about 2.7 times as many scored days, so expect roughly 15 and 8 minutes.
+
+The percentile is the one exception: it is a rank, and shifts slightly for nearly every CVE every day, so a row is stored for it only once it has moved 0.01 or more since the CVE's last stored row. Between stored rows the percentile is within 0.01 of the published one; verify checks that too.
+
+When verify reports every day passing, drop the old table to give the space back:
+
+```sql
+DROP TABLE epss_history;   -- psql on your database; epss_history_days.row_count then refers to nothing
+```
 
 Measure with:
 
 ```sql
-SELECT pg_size_pretty(pg_total_relation_size('epss_history'));
-SELECT model_version, count(*) FILTER (WHERE thinned_at IS NULL) AS days_kept,
-       count(*) FILTER (WHERE thinned_at IS NOT NULL) AS days_thinned, min(score_date), max(score_date)
-FROM epss_history_days GROUP BY 1 ORDER BY 4;
+SELECT pg_size_pretty(pg_total_relation_size('epss_changes'));
+SELECT model_version, count(*) FILTER (WHERE cves_scored > 0) AS days_scored, count(*) FILTER (WHERE is_baseline) AS baselines,
+       sum(changes_stored) AS rows_stored, sum(cves_scored) AS cve_days, min(score_date), max(score_date)
+FROM epss_history_days GROUP BY 1 ORDER BY 6;
 ```
 
-With Docker Compose, fetch on the host, then `docker compose run --rm ingest python scripts/ingest.py --epss-backfill`. Compose mounts `data/raw` read-only, so `--delete-loaded` keeps the files there; delete them on the host. On Kubernetes the daily CronJob appends history on its own, but the backfill is not wired into the chart yet, and the Postgres volume (`postgres-statefulset.yaml`, `storage: 1Gi`) needs to grow first.
+`make thin` (keep only Mondays for old days) is gone: with only changes stored, a year is small, and thinning would only lose detail. Days thinned before stay listed without scores; questions about them are answered from the scored day before.
+
+With Docker Compose, fetch on the host, then `docker compose run --rm ingest python scripts/ingest.py --epss-backfill`. Compose mounts `data/raw` read-only, so `--delete-loaded` keeps the files there; delete them on the host. On Kubernetes the daily CronJob appends history on its own, but the backfill is not wired into the chart yet.
 
 ### Tests and evals
 
