@@ -78,6 +78,8 @@ uv run --env-file .env python -m app.agent "What should I patch first for Fortin
 uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost:8000, API docs at /docs
 ```
 
+An experimental Ask page lives at `/ask/lab` (show-your-work timeline, CVE hover cards, answer check); `/` keeps the original. See [ask-experiments.md](ask-experiments.md).
+
 The `Makefile` wraps these: `make help` lists the targets.
 
 ### What changed (the digest)

@@ -264,3 +264,53 @@ def test_digest_since_date(client, db):
 def test_digest_rejects_bad_params(client, params):
     response = client.get("/api/digest", params=params)
     assert response.status_code == 400, response.text
+
+# --- Ask lab page: /ask/lab, /api/ask/meta, /api/ask/cves -----------------------
+# Expected values come from plain SQL on the source tables, not from app/ask_api.py.
+
+
+def test_ask_lab_serves_page(client):
+    response = client.get("/ask/lab")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "/ask/stream" in response.text
+
+
+def test_ask_meta_matches_the_tables(client, db):
+    body = client.get("/api/ask/meta").json()
+    total, as_of = db.execute("SELECT count(*), max(date_added) FROM kev").fetchone()
+    assert body["kev"]["total"] == total
+    assert body["kev"]["as_of"] == as_of.isoformat()
+    scored, score_date = db.execute("SELECT count(*), max(score_date) FROM epss").fetchone()
+    assert body["epss"]["total"] == scored
+    assert body["epss"]["as_of"] == score_date.isoformat()
+    assert body["model"]
+    assert len(body["starters"]) == 4 and all(s["question"] for s in body["starters"])
+
+
+def test_ask_cves_matches_kev_and_epss_rows(client, db):
+    body = client.get(f"/api/ask/cves?ids={LOG4SHELL},{NOT_IN_KEV.lower()}").json()
+    assert set(body) == {LOG4SHELL, NOT_IN_KEV}
+    log4shell = body[LOG4SHELL]
+    vendor, ransomware = db.execute(
+        "SELECT vendor_project, ransomware_use = 'Known' FROM kev WHERE cve_id = %s", (LOG4SHELL,)
+    ).fetchone()
+    epss = db.execute("SELECT epss FROM epss WHERE cve_id = %s", (LOG4SHELL,)).fetchone()[0]
+    assert (log4shell["found"], log4shell["in_kev"]) == (True, True)
+    assert log4shell["vendor_project"] == vendor
+    assert log4shell["ransomware"] == ransomware
+    assert log4shell["epss"] == pytest.approx(epss)
+    assert 0 < len(log4shell["spark"]) <= 61
+    dates = [d for d, _ in log4shell["spark"]]
+    assert dates == sorted(dates)
+    assert (body[NOT_IN_KEV]["found"], body[NOT_IN_KEV]["in_kev"]) == (True, False)
+
+
+def test_ask_cves_unknown_id_is_not_found(client):
+    body = client.get("/api/ask/cves?ids=CVE-2099-00001").json()
+    assert body["CVE-2099-00001"]["found"] is False
+
+
+@pytest.mark.parametrize("ids", ["", "not-a-cve", ",".join(f"CVE-2020-{n:05d}" for n in range(26))])
+def test_ask_cves_rejects_bad_input(client, ids):
+    assert client.get(f"/api/ask/cves?ids={ids}").status_code in (400, 422)

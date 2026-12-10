@@ -36,12 +36,12 @@ Items marked **Done** are kept so the numbering stays stable.
 
 13. **Prove the air gap.** Add a default-deny NetworkPolicy plus a test that tries to reach the internet from inside the app pod and expects it to fail.
 14. **Self-hosted tracing.** OpenTelemetry spans for each tool call and LLM step, sent to something in-cluster like Jaeger or Tempo. This replaces LangSmith (dev-only) in the air-gapped deploy.
-15. **Data freshness in the UI.** Show the snapshot date in the UI and in `/readyz`, matching what the `flags_stale_data` grader checks.
+15. **Partly done (UI, in the Ask lab): data freshness in the UI.** Show the snapshot date in the UI and in `/readyz`, matching what the `flags_stale_data` grader checks. The Ask lab page (`/ask/lab`) shows a "Data as of" badge from `/api/ask/meta`, amber when KEV is more than 7 days old; `/readyz` does not report it yet.
 
 ## UI
 
-16. **Partly done (CVEs, via #18): clickable citations.** Make CVE and technique IDs in answers link to the dashboard row or the ATT&CK page.
-17. **"Show your work" panel.** Show the tool calls and their arguments under each answer, for trust and for debugging.
+16. **Partly done (CVEs, via #18; hover cards in the Ask lab): clickable citations.** Make CVE and technique IDs in answers link to the dashboard row or the ATT&CK page. On `/ask/lab` every CVE is a chip with a hover card (KEV entry, EPSS, sparkline) from `/api/ask/cves`.
+17. **Done in the Ask lab (`/ask/lab`), not yet on `/`: "Show your work" panel.** Show the tool calls and their arguments under each answer, for trust and for debugging. The lab shows a timeline per answer (arguments, digest, time, result card) and a model-versus-tools time bar; model time is inferred from event gaps until the agent emits per-step events. Write-up, screenshots and the list of agent and data changes it still needs: `docs/ask-experiments.md`.
 18. **Done: CVE detail page with EPSS over time.** Clicking any CVE opens a kev-scout page for it, instead of NVD.
     - **Built.** `/cve/<id>` (`app/static/cve.html`) and `/api/cve/<id>` (`cve_detail` in `app/dashboard.py`); tests in `tests/test_api.py`. Chat answers open it in a new tab, the dashboard in the same tab. The history query joins `epss_history_days` to `epss_history` (one primary-key probe per day; ~40 ms for 338 days) and skips thinned days because they have no rows, so it does not need `thinned_at`. Not testable on today's data: every KEV entry has an EPSS score, so the "in KEV, no EPSS" view is only checked by reading the code.
     - The notes below are the original plan.
