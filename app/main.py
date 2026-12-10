@@ -10,7 +10,6 @@ import urllib.error
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
@@ -134,15 +133,11 @@ def parse_day(value, name):
 
 
 @app.get("/api/digest")
-def digest(since: str | None = None, today: str | None = None, tz: str = "UTC"):
+def digest(today: str | None = None):
     """What changed: new and delisted KEV entries from the latest ingest run that changed
-    anything (or since `since`, YYYY-MM-DD), the latest 1-day EPSS risers, and KEV due dates
-    coming up. `today` and `tz` (an IANA zone, e.g. Europe/Paris) set the caller's calendar;
-    by default the server's date and UTC. The dashboard sends the browser's."""
-    try:
-        ZoneInfo(tz)
-    except (ValueError, ZoneInfoNotFoundError):
-        raise HTTPException(400, "tz must be an IANA time zone, e.g. UTC or America/New_York")
+    anything, the latest 1-day EPSS risers and how old the EPSS data is, and KEV due dates
+    coming up. `today` (YYYY-MM-DD) is the caller's date, which due dates and the EPSS age
+    count from; by default the server's. The dashboard sends the browser's."""
     server_today = date.today()
     today_date = server_today
     if today is not None:
@@ -150,13 +145,8 @@ def digest(since: str | None = None, today: str | None = None, tz: str = "UTC"):
         # Time zones put a caller at most a day either side of the server.
         if abs((today_date - server_today).days) > 1:
             raise HTTPException(400, "today is more than a day away from the server's date")
-    since_date = None
-    if since is not None:
-        since_date = parse_day(since, "since")
-        if since_date > today_date:
-            raise HTTPException(400, "since is in the future")
     with pool.connection(timeout=10) as conn:
-        return dashboard.digest(conn, since_date, today_date, tz)
+        return dashboard.digest(conn, today_date)
 
 
 @app.get("/epss", include_in_schema=False)

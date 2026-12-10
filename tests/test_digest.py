@@ -74,14 +74,8 @@ def test_snapshots_report_exactly_the_removed_entries(tmp_path):
                 cur.execute("DELETE FROM kev_seen")  # a fresh database, inside this transaction
                 cur.execute("DELETE FROM ingest_runs")
 
-                # No runs recorded yet: a date is answered from CISA's dateAdded.
-                since = cur.execute("SELECT max(date_added) - 30 FROM kev").fetchone()[0]
-                expected = [c for (c,) in cur.execute(
-                    "SELECT cve_id FROM kev WHERE date_added >= %s ORDER BY cve_id", (since,))]
-                d = digest(conn, since=since)
-                assert not d["tracking"] and d["run"] is None
-                assert sorted(r["cve_id"] for r in d["new_kev"]) == expected
-                assert d["new_kev_total"] == len(expected)
+                d = digest(conn)
+                assert not d["tracking"] and d["run"] is None and d["new_kev"] == []
 
                 _, new, delisted, baseline, skipped = run(reduced_path)
                 assert (new, delisted, baseline, skipped) == (0, 0, True, False), "the first run is the baseline"
@@ -96,6 +90,7 @@ def test_snapshots_report_exactly_the_removed_entries(tmp_path):
                 assert first_seen == added
                 d = digest(conn)
                 assert sorted(r["cve_id"] for r in d["new_kev"]) == added
+                assert d["new_kev_total"] == len(added)
                 assert d["delisted"] == []
                 assert d["run"]["id"] == run_id and d["previous_run"]["id"] < run_id
 
@@ -105,11 +100,6 @@ def test_snapshots_report_exactly_the_removed_entries(tmp_path):
                 d = digest(conn)
                 assert sorted(r["cve_id"] for r in d["new_kev"]) == added
                 assert d["run"]["id"] == run_id and d["last_run"]["id"] == rerun_id
-
-                # By date: first seen today (in UTC, the zone now() is converted with).
-                today = cur.execute("SELECT (now() AT TIME ZONE 'UTC')::date").fetchone()[0]
-                d = digest(conn, since=today, today=today, tz="UTC")
-                assert sorted(r["cve_id"] for r in d["new_kev"] if not r["baseline"]) == added
 
                 # Back to the older snapshot: the same entries now count as delisted.
                 _, new, delisted, _, _ = run(reduced_path)

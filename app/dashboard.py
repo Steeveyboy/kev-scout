@@ -241,9 +241,9 @@ def epss_trends(conn, days=7):
 # New KEV entries come from kev_seen and ingest_runs, which scripts/ingest.py fills
 # on every normal run. EPSS jumps are the stored 1-day risers (epss_movers).
 #
-# Dates: "today" and the time zone come from the caller (the dashboard sends the
-# browser's), so due dates, overdue and "first seen on or after" all use one
-# calendar. The database session's own current_date (UTC) is not used.
+# Dates: "today" comes from the caller (the dashboard sends the browser's local
+# date), so due dates, overdue and the EPSS data's age use the reader's calendar,
+# not the database session's current_date (UTC).
 
 DUE_SOON_DAYS = 14
 NEW_KEV_LIMIT = 100
@@ -253,25 +253,12 @@ FEED_SHIFT = 0.05
 
 NEW_KEV_QUERY = """
 SELECT s.cve_id, k.vendor_project, k.product, k.vulnerability_name, k.date_added, k.due_date,
-       k.ransomware_use, e.epss, e.percentile, s.first_seen, s.baseline, count(*) OVER ()
+       k.ransomware_use, e.epss, e.percentile, s.first_seen, count(*) OVER ()
 FROM kev_seen s
 JOIN kev k USING (cve_id)
 LEFT JOIN epss e USING (cve_id)
-WHERE CASE WHEN %(since)s::date IS NULL THEN s.first_run = %(run)s AND NOT s.baseline
-           -- The baseline run saw everything at once, so CISA's dateAdded stands in for first seen.
-           ELSE (CASE WHEN s.baseline THEN k.date_added
-                      ELSE (s.first_seen AT TIME ZONE %(tz)s)::date END) >= %(since)s::date END
+WHERE s.first_run = %(run)s AND NOT s.baseline
 ORDER BY e.epss DESC NULLS LAST, s.cve_id
-LIMIT %(limit)s
-"""
-
-# Before the first tracked ingest (no runs recorded), a date can still be answered from dateAdded.
-NEW_KEV_BY_DATE_ADDED = """
-SELECT k.cve_id, k.vendor_project, k.product, k.vulnerability_name, k.date_added, k.due_date,
-       k.ransomware_use, e.epss, e.percentile, NULL::timestamptz, true, count(*) OVER ()
-FROM kev k LEFT JOIN epss e USING (cve_id)
-WHERE k.date_added >= %(since)s::date
-ORDER BY e.epss DESC NULLS LAST, k.cve_id
 LIMIT %(limit)s
 """
 
@@ -295,16 +282,15 @@ def _run(r):
     }
 
 
-def digest(conn, since=None, today=None, tz="UTC"):
+def digest(conn, today=None):
     """What changed: new KEV entries, delisted ones, the day's biggest EPSS risers, and
     KEV due dates in the next DUE_SOON_DAYS days (plus how many are already overdue).
 
-    since=None: what the latest ingest run that changed anything found (a re-run
-    with the same catalog does not hide it), compared with the run before it.
-    since=date: everything first seen on or after that date in time zone `tz` (for
-    entries in the first, baseline run, CISA's dateAdded is used, since tracking
-    began with them). today: the date due dates count from (default: the server's).
-    At most NEW_KEV_LIMIT new entries are listed; new_kev_total has the full count.
+    New and delisted entries are what the latest ingest run that changed anything
+    found (a re-run with the same catalog does not hide it), compared with the run
+    before it. today: the date due dates and the EPSS data's age count from
+    (default: the server's). At most NEW_KEV_LIMIT new entries are listed;
+    new_kev_total has the full count.
     """
     today = today or date.today()
     tracking = conn.execute("SELECT to_regclass('kev_seen') IS NOT NULL").fetchone()[0]
@@ -323,7 +309,7 @@ def digest(conn, since=None, today=None, tz="UTC"):
             f"SELECT {RUN_COLUMNS} FROM ingest_runs WHERE id < %s ORDER BY id DESC LIMIT 1", (shown[0],)
         ).fetchone()
 
-    params = {"since": since, "run": shown and shown[0], "tz": tz, "limit": NEW_KEV_LIMIT}
+    params = {"run": shown and shown[0], "limit": NEW_KEV_LIMIT}
     rows, delisted = [], []
     if shown:
         rows = conn.execute(NEW_KEV_QUERY, params).fetchall()
@@ -332,18 +318,13 @@ def digest(conn, since=None, today=None, tz="UTC"):
             for c, v, p, n, d in conn.execute(
                 """
                 SELECT cve_id, vendor_project, product, vulnerability_name, delisted_at FROM kev_seen
-                WHERE CASE WHEN %(since)s::date IS NULL THEN delisted_run = %(run)s
-                           ELSE (delisted_at AT TIME ZONE %(tz)s)::date >= %(since)s::date END
+                WHERE delisted_run = %(run)s
                 ORDER BY cve_id
                 """,
                 params,
             ).fetchall()
         ]
-    elif since is not None:
-        rows = conn.execute(NEW_KEV_BY_DATE_ADDED, params).fetchall()
-    new_kev = [
-        {**_kev_row(r), "first_seen": r[9] and r[9].isoformat(), "baseline": r[10]} for r in rows
-    ]
+    new_kev = [{**_kev_row(r), "first_seen": r[9].isoformat()} for r in rows]
 
     due = conn.execute(
         """
@@ -358,15 +339,14 @@ def digest(conn, since=None, today=None, tz="UTC"):
     overdue = conn.execute("SELECT count(*) FROM kev WHERE due_date < %s", (today,)).fetchone()[0]
 
     return {
-        "since": since.isoformat() if since else None,
-        "tz": tz,
         "tracking": last is not None,
         "run": _run(shown),
         "previous_run": _run(previous),
         "last_run": _run(last),
         "new_kev": new_kev,
-        "new_kev_total": rows[0][11] if rows else 0,
+        "new_kev_total": rows[0][10] if rows else 0,
         "delisted": delisted,
+        "epss_data": epss_freshness(conn, today),
         "epss_jumps": epss_jumps(conn),
         "due_soon": {
             "today": today.isoformat(),
@@ -375,6 +355,21 @@ def digest(conn, since=None, today=None, tz="UTC"):
             "overdue": overdue,
         },
     }
+
+
+# EPSS publishes daily; data more than this many days behind the caller's today is
+# old enough that the panel says so loudly (no newer files fetched and ingested).
+EPSS_STALE_DAYS = 1
+
+
+def epss_freshness(conn, today):
+    """The newest EPSS day loaded and how old it is on `today`. stale: older than
+    EPSS_STALE_DAYS, so make data && make ingest && make movers would bring newer scores."""
+    latest = conn.execute("SELECT max(score_date) FROM epss").fetchone()[0]
+    if latest is None:
+        return {"latest_day": None, "age_days": None, "stale": True}
+    age = (today - latest).days
+    return {"latest_day": latest.isoformat(), "age_days": age, "stale": age > EPSS_STALE_DAYS}
 
 
 def epss_jumps(conn):

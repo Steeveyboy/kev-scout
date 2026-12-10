@@ -61,8 +61,8 @@
   .digest[open] > summary::before { transform: rotate(90deg); }
   .digest > summary h2 { margin: 0; }
   .digest .body { padding: 0 16px 16px; }
-  .digest .since { display: flex; gap: 8px; align-items: center; font-size: .85rem; color: var(--muted); margin-bottom: 12px; }
-  .digest .since input, .digest .since button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; }
+  .digest .age { margin: 0 0 8px; font-size: .85rem; }
+  .digest .age strong { font-size: .95rem; }
   .digest .cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
   .digest h3 { font-size: .9rem; margin: 0 0 6px; }
   .digest ul { list-style: none; margin: 0; padding: 0; }
@@ -191,15 +191,9 @@
   <details class="panel digest" id="digest" open>
     <summary><h2>What changed</h2><span class="muted" id="digest-summary">Loading…</span></summary>
     <div class="body">
-      <form class="since" id="digest-since">
-        <label for="since">Since</label>
-        <input type="date" id="since">
-        <button type="submit">Show</button>
-        <button type="button" id="since-clear" hidden>Since the last ingest</button>
-      </form>
       <div class="cols">
         <div><h3 id="new-title">New in KEV</h3><div id="new-kev"></div></div>
-        <div><h3>EPSS jumps <span class="muted" id="jumps-range"></span></h3><div id="jumps"></div></div>
+        <div><h3>EPSS jumps</h3><div id="epss-age"></div><div id="jumps"></div></div>
         <div><h3>Due in the next <span id="due-days">14</span> days</h3><div id="due"></div></div>
       </div>
     </div>
@@ -473,37 +467,33 @@ function kevItem(k, right) {
     el("div", { textContent: k.vulnerability_name }));
 }
 
-// The browser's calendar: due dates and "since" count in the reader's own time zone.
+// The browser's calendar: due dates and the EPSS data's age count from the reader's local date.
 const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const plural = (n, word) => `${fmt.format(n)} ${word}${n === 1 ? "" : "s"}`;
 
-async function loadDigest(since) {
-  const params = new URLSearchParams({ today: localDay(new Date()), tz: zone });
-  if (since) params.set("since", since);
-  const res = await fetch(`/api/digest?${params}`);
+async function loadDigest() {
+  const res = await fetch(`/api/digest?today=${localDay(new Date())}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const d = await res.json();
-  document.getElementById("since-clear").hidden = !since;
 
-  // What "since" means, in words: a chosen date, or the ingest run before the one shown.
   // The run shown is the latest that changed anything; re-runs with the same catalog are skipped.
   const prev = d.previous_run, run = d.run, last = d.last_run;
-  const sinceText = since ? shortDate(since) : prev ? `the previous ingest (${when(prev.started_at)})` : "the last ingest";
+  const sinceText = prev ? `the previous ingest (${when(prev.started_at)})` : "the last ingest";
 
   // New and delisted KEV entries.
   const newBox = document.getElementById("new-kev");
-  if (!d.tracking && !since) {
+  if (!d.tracking) {
     newBox.replaceChildren(muted("No ingest run recorded yet. Run make ingest: the first run records the catalog as it stands, and later runs list what is new."));
-  } else if (!since && run.baseline) {
-    newBox.replaceChildren(muted(`Tracking started ${when(run.started_at)} with ${fmt.format(run.kev_count)} entries. New ones show up here after the next ingest, or pick a date above.`));
+  } else if (run.baseline) {
+    newBox.replaceChildren(muted(`Tracking started ${when(run.started_at)} with ${fmt.format(run.kev_count)} entries. New ones show up here after the next ingest that finds any; the list below has every entry by date added.`));
   } else if (d.new_kev.length === 0) {
     newBox.replaceChildren(muted(`No new KEV entries since ${sinceText}.`));
   } else {
     const more = d.new_kev_total - d.new_kev.length;
-    newBox.replaceChildren(el("ul", {}, ...d.new_kev.map((k) => kevItem(k, epssText(k)))),
+    newBox.replaceChildren(el("ul", {}, ...d.new_kev.map((k) => kevItem(k, `${epssText(k)} · added ${shortDate(k.date_added)}`))),
       more > 0 ? muted(`and ${fmt.format(more)} more`) : null);
   }
-  if (!since && run && last && last.id !== run.id) newBox.prepend(el("p", { className: "fine",
+  if (run && last && last.id !== run.id) newBox.prepend(el("p", { className: "fine",
     textContent: `From the ingest of ${when(run.started_at)}. The latest ingest (${when(last.started_at)}) found no changes.` }));
   if (last && last.delistings_skipped) newBox.prepend(el("p", { className: "warn",
     textContent: `The latest KEV catalog had ${fmt.format(last.kev_count)} entries, far fewer than before, so delistings were not recorded. The download may be broken.` }));
@@ -516,14 +506,26 @@ async function loadDigest(since) {
       el("div", { textContent: k.vulnerability_name })))));
   document.getElementById("new-title").textContent = `New in KEV${d.new_kev_total ? ` (${fmt.format(d.new_kev_total)})` : ""}`;
 
+  // How old the EPSS data is, on the reader's today. EPSS publishes daily, so more than a day
+  // behind means no newer files were fetched and loaded.
+  const e = d.epss_data, ageBox = document.getElementById("epss-age");
+  if (!e.latest_day) {
+    ageBox.replaceChildren(el("p", { className: "warn", textContent: "No EPSS data loaded. Run make data && make ingest && make movers." }));
+  } else {
+    const age = e.age_days <= 0 ? "today's" : plural(e.age_days, "day") + " old";
+    const line = el("p", { className: e.stale ? "warn age" : "age" },
+      el("strong", { textContent: `EPSS data from ${shortDate(e.latest_day)}, ${age}` }));
+    if (e.stale) line.append(el("br"), el("code", { textContent: "make data && make ingest && make movers" }), " brings it up to date.");
+    ageBox.replaceChildren(line);
+  }
+
   // EPSS jumps: the latest stored 1-day risers.
   const j = d.epss_jumps, jumps = document.getElementById("jumps");
   if (!j) {
-    document.getElementById("jumps-range").textContent = "";
     jumps.replaceChildren(muted("No 1-day movers stored yet. Run make movers after the ingest."));
   } else {
-    document.getElementById("jumps-range").textContent = `· ${shortDate(j.from)} → ${shortDate(j.to)}`;
     jumps.replaceChildren(
+      el("p", { className: "fine", textContent: `Biggest risers from ${shortDate(j.from)} to ${shortDate(j.to)}` }),
       ...j.warnings.map((w) => el("p", { className: "warn", textContent: w })),
       j.risers.length ? el("ul", {}, ...j.risers.map((r) => el("li", {}, el("div", { className: "row" },
         cveLink(r.cve_id), r.in_kev ? el("span", { className: "badge", textContent: "KEV" }) : null,
@@ -542,22 +544,18 @@ async function loadDigest(since) {
 
   // One line for the folded panel.
   const parts = [];
-  if (d.tracking || since) parts.push(`${d.new_kev_total} new in KEV`);
+  if (d.tracking) parts.push(`${d.new_kev_total} new in KEV`);
   if (d.delisted.length) parts.push(`${d.delisted.length} delisted`);
   if (j) parts.push(`${j.risers.length} EPSS risers`);
+  if (e.latest_day && e.stale) parts.push(`EPSS ${plural(e.age_days, "day")} old`);
   parts.push(`${due.entries.length} due in ${due.days} days`);
   document.getElementById("digest-summary").textContent =
-    `${parts.join(" · ")}${since || (run && !run.baseline) ? ` · since ${sinceText}` : ""}`;
+    `${parts.join(" · ")}${run && !run.baseline ? ` · since ${sinceText}` : ""}`;
 }
 
-const sinceEl = document.getElementById("since");
-sinceEl.max = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
-const showDigest = (since) => loadDigest(since).catch((err) => {
+loadDigest().catch((err) => {
   document.getElementById("digest-summary").textContent = `Could not load (${err.message}).`;
 });
-document.getElementById("digest-since").addEventListener("submit", (e) => { e.preventDefault(); showDigest(sinceEl.value || null); });
-document.getElementById("since-clear").addEventListener("click", () => { sinceEl.value = ""; showDigest(null); });
-showDigest(null);
 
 loadStats().catch((err) => {
   document.getElementById("reading").replaceChildren(el("p", { className: "muted", textContent: `The stars are unavailable (${err.message}).` }));
