@@ -1,4 +1,4 @@
-"""Read-only queries behind the Ask lab page (/ask/lab). Plain SQL, no model calls.
+"""Read-only queries behind the Ask page (/). Plain SQL, no model calls.
 
 Each function takes an open psycopg connection, like app/tools.py and app/dashboard.py.
 """

@@ -78,7 +78,7 @@ uv run --env-file .env python -m app.agent "What should I patch first for Fortin
 uv run --env-file .env uvicorn app.main:app --reload    # UI at http://localhost:8000, API docs at /docs
 ```
 
-An experimental Ask page lives at `/ask/lab` (show-your-work timeline, CVE hover cards, answer check); `/` keeps the original. See [ask-experiments.md](ask-experiments.md).
+The Ask page at `/` shows the tool calls behind each answer, CVE hover cards and an in-browser answer check. It was developed as `/ask/lab` (which now redirects to `/`); see [ask-experiments.md](ask-experiments.md) for what was tried and why.
 
 The `Makefile` wraps these: `make help` lists the targets.
 

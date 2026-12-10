@@ -319,15 +319,20 @@ def test_digest_rejects_bad_params(client, params):
     response = client.get("/api/digest", params=params)
     assert response.status_code == 400, response.text
 
-# --- Ask lab page: /ask/lab, /api/ask/meta, /api/ask/cves -----------------------
+# --- Ask page: /, /api/ask/meta, /api/ask/cves ------------------------------------
 # Expected values come from plain SQL on the source tables, not from app/ask_api.py.
 
 
-def test_ask_lab_serves_page(client):
-    response = client.get("/ask/lab")
+def test_ask_page_streams_from_ask_stream(client):
+    response = client.get("/")
     assert response.status_code == 200
-    assert "text/html" in response.headers["content-type"]
     assert "/ask/stream" in response.text
+
+
+def test_old_lab_url_redirects_to_ask_page(client):
+    response = client.get("/ask/lab", follow_redirects=False)
+    assert response.status_code == 301
+    assert response.headers["location"] == "/"
 
 
 def test_ask_meta_matches_the_tables(client, db):

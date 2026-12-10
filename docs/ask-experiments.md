@@ -2,9 +2,10 @@
 
 An experimental version of the Ask page, built to see how far the chatbot can go with changes to the REST layer and the frontend only: no changes to the agent loop, the system prompt, the tools, ingest or the schema. Everything that would need one of those is listed under [Missing pieces](#missing-pieces).
 
-- **The lab page:** <http://localhost:8000/ask/lab> (file `app/static/ask-lab.html`).
-- **The original**, unchanged, for comparison: <http://localhost:8000/>.
-- **Ask a question straight from the URL:** `/ask/lab?q=What should I patch first among Fortinet KEVs?`.
+> **Status:** after review, the lab page replaced the original Ask page. It is now `/` (file `app/static/index.html`); `/ask/lab` redirects there, and the original page was removed. The sections below record the experiments as they were run, so they still say `/ask/lab`.
+
+- **The page:** <http://localhost:8000/> (file `app/static/index.html`).
+- **Ask a question straight from the URL:** `/?q=What should I patch first among Fortinet KEVs?`.
 - **New read-only endpoints** (queries in `app/ask_api.py`, routes in `app/main.py`):
   - `GET /api/ask/meta`: data freshness, headline numbers, chat model name, EPSS model changes, starter questions.
   - `GET /api/ask/cves?ids=CVE-…,CVE-…`: facts per CVE (1 to 25 IDs) plus an EPSS sparkline (at most 61 points). IDs the data does not know come back with `found: false`.
@@ -275,9 +276,8 @@ Ranked by impact. Each needs something outside the REST layer and frontend: the 
 ```bash
 make run PORT=8000                         # or: uv run --env-file .env uvicorn app.main:app --reload
 # then open:
-#   http://localhost:8000/ask/lab                                       start screen
-#   http://localhost:8000/ask/lab?q=What%20should%20I%20patch%20first%20among%20Fortinet%20KEVs%3F
-#   http://localhost:8000/                                              the original, for comparison
+#   http://localhost:8000/                                              start screen
+#   http://localhost:8000/?q=What%20should%20I%20patch%20first%20among%20Fortinet%20KEVs%3F
 uv run --env-file .env pytest tests/test_api.py -k ask -q   # tests for the new endpoints and page
 ```
 

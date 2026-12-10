@@ -12,7 +12,7 @@ from datetime import date
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
@@ -99,8 +99,8 @@ def index():
 
 @app.get("/ask/lab", include_in_schema=False)
 def ask_lab_page():
-    """The experimental Ask page (docs/ask-experiments.md). / keeps the original."""
-    return FileResponse(STATIC / "ask-lab.html")
+    """The Ask page was tried out here (docs/ask-experiments.md) before it replaced /."""
+    return RedirectResponse("/", status_code=301)
 
 
 @app.get("/api/ask/meta")
