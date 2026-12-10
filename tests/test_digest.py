@@ -74,13 +74,22 @@ def test_snapshots_report_exactly_the_removed_entries(tmp_path):
                 cur.execute("DELETE FROM kev_seen")  # a fresh database, inside this transaction
                 cur.execute("DELETE FROM ingest_runs")
 
-                _, new, delisted, baseline = run(reduced_path)
-                assert (new, delisted, baseline) == (0, 0, True), "the first run is the baseline"
+                # No runs recorded yet: a date is answered from CISA's dateAdded.
+                since = cur.execute("SELECT max(date_added) - 30 FROM kev").fetchone()[0]
+                expected = [c for (c,) in cur.execute(
+                    "SELECT cve_id FROM kev WHERE date_added >= %s ORDER BY cve_id", (since,))]
+                d = digest(conn, since=since)
+                assert not d["tracking"] and d["run"] is None
+                assert sorted(r["cve_id"] for r in d["new_kev"]) == expected
+                assert d["new_kev_total"] == len(expected)
 
-                _, new, delisted, baseline = run(reduced_path)
+                _, new, delisted, baseline, skipped = run(reduced_path)
+                assert (new, delisted, baseline, skipped) == (0, 0, True, False), "the first run is the baseline"
+
+                _, new, delisted, baseline, _ = run(reduced_path)
                 assert (new, delisted, baseline) == (0, 0, False), "same file again: nothing changed"
 
-                run_id, new, delisted, _ = run(full_path)
+                run_id, new, delisted, _, _ = run(full_path)
                 assert new == len(added) and delisted == 0
                 first_seen = [c for (c,) in cur.execute(
                     "SELECT cve_id FROM kev_seen WHERE first_run = %s ORDER BY cve_id", (run_id,))]
@@ -90,8 +99,20 @@ def test_snapshots_report_exactly_the_removed_entries(tmp_path):
                 assert d["delisted"] == []
                 assert d["run"]["id"] == run_id and d["previous_run"]["id"] < run_id
 
+                # A re-run with the same file finds nothing, but must not hide what the run before found.
+                rerun_id, new, delisted, _, _ = run(full_path)
+                assert (new, delisted) == (0, 0)
+                d = digest(conn)
+                assert sorted(r["cve_id"] for r in d["new_kev"]) == added
+                assert d["run"]["id"] == run_id and d["last_run"]["id"] == rerun_id
+
+                # By date: first seen today (in UTC, the zone now() is converted with).
+                today = cur.execute("SELECT (now() AT TIME ZONE 'UTC')::date").fetchone()[0]
+                d = digest(conn, since=today, today=today, tz="UTC")
+                assert sorted(r["cve_id"] for r in d["new_kev"] if not r["baseline"]) == added
+
                 # Back to the older snapshot: the same entries now count as delisted.
-                _, new, delisted, _ = run(reduced_path)
+                _, new, delisted, _, _ = run(reduced_path)
                 _, gone = diff_kev(full, reduced)
                 assert (new, delisted) == (0, len(gone))
                 d = digest(conn)
@@ -101,9 +122,20 @@ def test_snapshots_report_exactly_the_removed_entries(tmp_path):
                     v["vulnerabilityName"] for v in REMOVED["vulnerabilities"]}
 
                 # And forward again: listed once more, but not new.
-                _, new, delisted, _ = run(full_path)
+                _, new, delisted, _, _ = run(full_path)
                 assert (new, delisted) == (0, 0)
                 assert cur.execute("SELECT count(*) FROM kev_seen WHERE delisted_run IS NOT NULL").fetchone()[0] == 0
                 assert digest(conn)["new_kev"] == []
+
+                # A catalog that suddenly lost half its entries, or all: likely a bad download,
+                # so nothing is marked delisted.
+                half = tmp_path / "half.json"
+                half.write_text(json.dumps({"vulnerabilities": full["vulnerabilities"][::2]}))
+                _, new, delisted, _, skipped = run(half)
+                assert (new, delisted, skipped) == (0, 0, True)
+                empty = tmp_path / "empty.json"
+                empty.write_text(json.dumps({"vulnerabilities": []}))
+                _, new, delisted, baseline, skipped = run(empty)
+                assert (new, delisted, baseline, skipped) == (0, 0, False, True)
         finally:
             conn.rollback()  # kev, kev_seen and ingest_runs go back to how they were

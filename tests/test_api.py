@@ -212,7 +212,9 @@ def test_digest_shape(client):
     response = client.get("/api/digest")
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"since", "tracking", "run", "previous_run", "new_kev", "delisted", "epss_jumps", "due_soon"}
+    assert set(body) == {"since", "tz", "tracking", "run", "previous_run", "last_run", "new_kev", "new_kev_total",
+                         "delisted", "epss_jumps", "due_soon"}
+    assert body["new_kev_total"] >= len(body["new_kev"])
     assert body["since"] is None
     assert set(body["due_soon"]) == {"today", "days", "entries", "overdue"}
     for r in body["new_kev"] + body["due_soon"]["entries"]:
@@ -224,13 +226,17 @@ def test_digest_shape(client):
 
 
 def test_digest_due_soon_matches_sql(client, db):
-    body = client.get("/api/digest").json()["due_soon"]
+    # Due dates count from the caller's `today`, not the database's current_date.
+    today = date.today() + timedelta(days=1)
+    body = client.get(f"/api/digest?today={today}").json()["due_soon"]
+    assert body["today"] == today.isoformat()
     expected, overdue = db.execute(
         """
-        SELECT array_agg(cve_id ORDER BY due_date, cve_id) FILTER (WHERE due_date BETWEEN current_date AND current_date + 14),
-               count(*) FILTER (WHERE due_date < current_date)
+        SELECT array_agg(cve_id ORDER BY due_date, cve_id) FILTER (WHERE due_date BETWEEN %(d)s AND %(d)s::date + 14),
+               count(*) FILTER (WHERE due_date < %(d)s)
         FROM kev
-        """
+        """,
+        {"d": today},
     ).fetchone()
     assert [r["cve_id"] for r in body["entries"]] == (expected or [])
     assert body["overdue"] == overdue
@@ -238,17 +244,23 @@ def test_digest_due_soon_matches_sql(client, db):
 
 def test_digest_since_date(client, db):
     since = (date.today() - timedelta(days=30)).isoformat()
-    body = client.get(f"/api/digest?since={since}").json()
+    body = client.get(f"/api/digest?since={since}&tz=America/New_York").json()
     assert body["since"] == since
     for r in body["new_kev"]:
         seen = r["date_added"] if r["baseline"] else r["first_seen"][:10]
         assert seen >= since
     # Entries CISA added since then are all there (first seen can only be later than dateAdded).
     added = {c for (c,) in db.execute("SELECT cve_id FROM kev WHERE date_added >= %s", (since,))}
-    assert added <= {r["cve_id"] for r in body["new_kev"]}
+    assert body["new_kev_total"] >= len(added)
+    if body["new_kev_total"] == len(body["new_kev"]):  # not cut at the limit
+        assert added <= {r["cve_id"] for r in body["new_kev"]}
 
 
-@pytest.mark.parametrize("since", ["yesterday", "2026-13-01", "2026-02-30", "20261201", "2026-1-1", "9999-01-01"])
-def test_digest_rejects_bad_since(client, since):
-    response = client.get("/api/digest", params={"since": since})
+@pytest.mark.parametrize("params", [
+    {"since": s} for s in ["yesterday", "2026-13-01", "2026-02-30", "20261201", "2026-1-1", "9999-01-01"]
+] + [
+    {"today": "2020-01-01"}, {"today": "tomorrow"}, {"tz": "Mars/Olympus"}, {"tz": "../etc"},
+])
+def test_digest_rejects_bad_params(client, params):
+    response = client.get("/api/digest", params=params)
     assert response.status_code == 400, response.text

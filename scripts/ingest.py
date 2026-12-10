@@ -178,6 +178,8 @@ CREATE TABLE IF NOT EXISTS kev_seen (
     delisted_at        timestamptz
 );
 CREATE INDEX IF NOT EXISTS kev_seen_first_run_idx ON kev_seen (first_run);
+-- Set when the catalog was empty or shrank more than KEV_DROP_LIMIT: delistings were not recorded.
+ALTER TABLE ingest_runs ADD COLUMN IF NOT EXISTS delistings_skipped boolean NOT NULL DEFAULT false;
 """
 SCHEMA += CHANGES_SCHEMA
 
@@ -208,19 +210,28 @@ def load_kev(cur, path=KEV_FILE):
     return len(rows), catalog.get("catalogVersion")
 
 
+# A catalog this much smaller than the previous run's is more likely a broken
+# download than CISA removing entries, so delistings are not recorded for it.
+KEV_DROP_LIMIT = 0.10
+
+
 def record_kev_changes(cur, kev_count, catalog_version=None):
     """Compare the kev just loaded with kev_seen; record the run and what changed.
 
     Call it in the same transaction as load_kev. Returns (run id, new, delisted,
-    baseline). New: IDs never seen before. Delisted: IDs seen before and now
-    missing; one that comes back is no longer delisted, and not new either.
-    The first run (kev_seen empty) marks everything as baseline, so it reports
-    nothing as new. Re-running with the same KEV file changes nothing.
+    baseline, delistings_skipped). New: IDs never seen before. Delisted: IDs seen
+    before and now missing; one that comes back is no longer delisted, and not new
+    either. The first run (kev_seen empty) marks everything as baseline, so it
+    reports nothing as new. Re-running with the same KEV file changes nothing.
+    An empty catalog, or one more than KEV_DROP_LIMIT smaller than the previous
+    run's, records no delistings (and an empty one is never the baseline).
     """
-    baseline = cur.execute("SELECT NOT EXISTS (SELECT 1 FROM kev_seen)").fetchone()[0]
+    previous = cur.execute("SELECT kev_count FROM ingest_runs ORDER BY id DESC LIMIT 1").fetchone()
+    skip_delistings = kev_count == 0 or (previous is not None and kev_count < previous[0] * (1 - KEV_DROP_LIMIT))
+    baseline = kev_count > 0 and cur.execute("SELECT NOT EXISTS (SELECT 1 FROM kev_seen)").fetchone()[0]
     run_id = cur.execute(
-        "INSERT INTO ingest_runs (kev_count, kev_catalog, baseline) VALUES (%s, %s, %s) RETURNING id",
-        (kev_count, catalog_version, baseline),
+        "INSERT INTO ingest_runs (kev_count, kev_catalog, baseline, delistings_skipped) VALUES (%s, %s, %s, %s) RETURNING id",
+        (kev_count, catalog_version, baseline, skip_delistings),
     ).fetchone()[0]
     # Back in the catalog after being delisted.
     cur.execute(
@@ -238,19 +249,21 @@ def record_kev_changes(cur, kev_count, catalog_version=None):
         (run_id, baseline),
     )
     new = 0 if baseline else cur.rowcount
-    cur.execute(
-        """
-        UPDATE kev_seen s SET delisted_run = %s, delisted_at = now()
-        WHERE s.delisted_run IS NULL AND NOT EXISTS (SELECT 1 FROM kev k WHERE k.cve_id = s.cve_id)
-        """,
-        (run_id,),
-    )
-    delisted = cur.rowcount
+    delisted = 0
+    if not skip_delistings:
+        cur.execute(
+            """
+            UPDATE kev_seen s SET delisted_run = %s, delisted_at = now()
+            WHERE s.delisted_run IS NULL AND NOT EXISTS (SELECT 1 FROM kev k WHERE k.cve_id = s.cve_id)
+            """,
+            (run_id,),
+        )
+        delisted = cur.rowcount
     cur.execute(
         "UPDATE ingest_runs SET new_kev_count = %s, delisted_count = %s WHERE id = %s",
         (new, delisted, run_id),
     )
-    return run_id, new, delisted, baseline
+    return run_id, new, delisted, baseline, skip_delistings
 
 
 def load_epss(cur):
@@ -606,7 +619,10 @@ def main():
         cur.execute(SCHEMA)
         kev_count, catalog_version = load_kev(cur)
         print(f"kev:               {kev_count:>7} rows")
-        run_id, new, delisted, baseline = record_kev_changes(cur, kev_count, catalog_version)
+        run_id, new, delisted, baseline, skipped = record_kev_changes(cur, kev_count, catalog_version)
+        if skipped:
+            print(f"WARNING: the KEV catalog has {kev_count} entries, more than {KEV_DROP_LIMIT:.0%} fewer than the "
+                  "last run's (or none); delistings not recorded. Check the download.")
         if baseline:
             print(f"kev_seen:          {kev_count:>7} IDs recorded as the baseline (run {run_id}); later runs report what is new")
         else:

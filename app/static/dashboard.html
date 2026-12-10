@@ -473,14 +473,21 @@ function kevItem(k, right) {
     el("div", { textContent: k.vulnerability_name }));
 }
 
+// The browser's calendar: due dates and "since" count in the reader's own time zone.
+const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
 async function loadDigest(since) {
-  const res = await fetch(since ? `/api/digest?since=${since}` : "/api/digest");
+  const params = new URLSearchParams({ today: localDay(new Date()), tz: zone });
+  if (since) params.set("since", since);
+  const res = await fetch(`/api/digest?${params}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const d = await res.json();
   document.getElementById("since-clear").hidden = !since;
 
-  // What "since" means, in words: a chosen date, or the ingest run before the latest.
-  const prev = d.previous_run, run = d.run;
+  // What "since" means, in words: a chosen date, or the ingest run before the one shown.
+  // The run shown is the latest that changed anything; re-runs with the same catalog are skipped.
+  const prev = d.previous_run, run = d.run, last = d.last_run;
   const sinceText = since ? shortDate(since) : prev ? `the previous ingest (${when(prev.started_at)})` : "the last ingest";
 
   // New and delisted KEV entries.
@@ -492,16 +499,22 @@ async function loadDigest(since) {
   } else if (d.new_kev.length === 0) {
     newBox.replaceChildren(muted(`No new KEV entries since ${sinceText}.`));
   } else {
-    newBox.replaceChildren(el("ul", {}, ...d.new_kev.map((k) => kevItem(k, epssText(k)))));
+    const more = d.new_kev_total - d.new_kev.length;
+    newBox.replaceChildren(el("ul", {}, ...d.new_kev.map((k) => kevItem(k, epssText(k)))),
+      more > 0 ? muted(`and ${fmt.format(more)} more`) : null);
   }
+  if (!since && run && last && last.id !== run.id) newBox.prepend(el("p", { className: "fine",
+    textContent: `From the ingest of ${when(run.started_at)}. The latest ingest (${when(last.started_at)}) found no changes.` }));
+  if (last && last.delistings_skipped) newBox.prepend(el("p", { className: "warn",
+    textContent: `The latest KEV catalog had ${fmt.format(last.kev_count)} entries, far fewer than before, so delistings were not recorded. The download may be broken.` }));
   if (d.delisted.length) newBox.append(
     el("h3", { textContent: `Delisted (${d.delisted.length})`, style: "margin-top: 12px" }),
     el("p", { className: "fine", textContent: "In an earlier catalog, missing from the latest one." }),
     el("ul", {}, ...d.delisted.map((k) => el("li", {},
-      el("div", { className: "row" }, cveLink(k.cve_id), el("span", { className: "right", textContent: shortDate(k.delisted_at) })),
+      el("div", { className: "row" }, cveLink(k.cve_id), el("span", { className: "right", textContent: when(k.delisted_at) })),
       el("div", { className: "what", textContent: `${k.vendor_project} · ${k.product}` }),
       el("div", { textContent: k.vulnerability_name })))));
-  document.getElementById("new-title").textContent = `New in KEV${d.new_kev.length ? ` (${d.new_kev.length})` : ""}`;
+  document.getElementById("new-title").textContent = `New in KEV${d.new_kev_total ? ` (${fmt.format(d.new_kev_total)})` : ""}`;
 
   // EPSS jumps: the latest stored 1-day risers.
   const j = d.epss_jumps, jumps = document.getElementById("jumps");
@@ -529,12 +542,12 @@ async function loadDigest(since) {
 
   // One line for the folded panel.
   const parts = [];
-  if (d.tracking || since) parts.push(`${d.new_kev.length} new in KEV`);
+  if (d.tracking || since) parts.push(`${d.new_kev_total} new in KEV`);
   if (d.delisted.length) parts.push(`${d.delisted.length} delisted`);
   if (j) parts.push(`${j.risers.length} EPSS risers`);
   parts.push(`${due.entries.length} due in ${due.days} days`);
   document.getElementById("digest-summary").textContent =
-    `${parts.join(" · ")}${d.tracking || since ? ` · since ${sinceText}` : ""}`;
+    `${parts.join(" · ")}${since || (run && !run.baseline) ? ` · since ${sinceText}` : ""}`;
 }
 
 const sinceEl = document.getElementById("since");

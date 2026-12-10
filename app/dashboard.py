@@ -3,6 +3,8 @@
 Each function takes an open psycopg connection, like app/tools.py.
 """
 
+from datetime import date
+
 from app.epss_history import cve_history
 
 
@@ -238,32 +240,43 @@ def epss_trends(conn, days=7):
 # --- "What changed" digest -------------------------------------------------------
 # New KEV entries come from kev_seen and ingest_runs, which scripts/ingest.py fills
 # on every normal run. EPSS jumps are the stored 1-day risers (epss_movers).
+#
+# Dates: "today" and the time zone come from the caller (the dashboard sends the
+# browser's), so due dates, overdue and "first seen on or after" all use one
+# calendar. The database session's own current_date (UTC) is not used.
 
 DUE_SOON_DAYS = 14
+NEW_KEV_LIMIT = 100
 # The whole feed's mean score moving this much (relative) between the two days of a
 # mover window means the feed shifted (the 2026-11-25 dip), not that CVEs moved.
 FEED_SHIFT = 0.05
 
 NEW_KEV_QUERY = """
 SELECT s.cve_id, k.vendor_project, k.product, k.vulnerability_name, k.date_added, k.due_date,
-       k.ransomware_use, e.epss, e.percentile, s.first_seen, s.baseline
+       k.ransomware_use, e.epss, e.percentile, s.first_seen, s.baseline, count(*) OVER ()
 FROM kev_seen s
 JOIN kev k USING (cve_id)
 LEFT JOIN epss e USING (cve_id)
 WHERE CASE WHEN %(since)s::date IS NULL THEN s.first_run = %(run)s AND NOT s.baseline
            -- The baseline run saw everything at once, so CISA's dateAdded stands in for first seen.
-           ELSE (CASE WHEN s.baseline THEN k.date_added ELSE s.first_seen::date END) >= %(since)s::date END
+           ELSE (CASE WHEN s.baseline THEN k.date_added
+                      ELSE (s.first_seen AT TIME ZONE %(tz)s)::date END) >= %(since)s::date END
 ORDER BY e.epss DESC NULLS LAST, s.cve_id
+LIMIT %(limit)s
 """
 
-# Before the first tracked ingest (no kev_seen table yet), a date can still be answered from dateAdded.
+# Before the first tracked ingest (no runs recorded), a date can still be answered from dateAdded.
 NEW_KEV_BY_DATE_ADDED = """
 SELECT k.cve_id, k.vendor_project, k.product, k.vulnerability_name, k.date_added, k.due_date,
-       k.ransomware_use, e.epss, e.percentile, NULL::timestamptz, true
+       k.ransomware_use, e.epss, e.percentile, NULL::timestamptz, true, count(*) OVER ()
 FROM kev k LEFT JOIN epss e USING (cve_id)
 WHERE k.date_added >= %(since)s::date
 ORDER BY e.epss DESC NULLS LAST, k.cve_id
+LIMIT %(limit)s
 """
+
+RUN_COLUMNS = """id, started_at, finished_at, kev_count, epss_score_date, new_kev_count, delisted_count,
+                 baseline, delistings_skipped"""
 
 
 def _kev_row(r):
@@ -278,74 +291,81 @@ def _run(r):
     return r and {
         "id": r[0], "started_at": r[1].isoformat(), "finished_at": r[2] and r[2].isoformat(),
         "kev_count": r[3], "epss_score_date": r[4] and r[4].isoformat(),
-        "new_kev_count": r[5], "delisted_count": r[6], "baseline": r[7],
+        "new_kev_count": r[5], "delisted_count": r[6], "baseline": r[7], "delistings_skipped": r[8],
     }
 
 
-def digest(conn, since=None):
+def digest(conn, since=None, today=None, tz="UTC"):
     """What changed: new KEV entries, delisted ones, the day's biggest EPSS risers, and
     KEV due dates in the next DUE_SOON_DAYS days (plus how many are already overdue).
 
-    since=None: what the latest ingest run found, compared with the one before it.
-    since=date: everything first seen on or after that date (for entries in the
-    first, baseline run, CISA's dateAdded is used, since tracking began with them).
+    since=None: what the latest ingest run that changed anything found (a re-run
+    with the same catalog does not hide it), compared with the run before it.
+    since=date: everything first seen on or after that date in time zone `tz` (for
+    entries in the first, baseline run, CISA's dateAdded is used, since tracking
+    began with them). today: the date due dates count from (default: the server's).
+    At most NEW_KEV_LIMIT new entries are listed; new_kev_total has the full count.
     """
+    today = today or date.today()
     tracking = conn.execute("SELECT to_regclass('kev_seen') IS NOT NULL").fetchone()[0]
-    runs = []
+    last = shown = previous = None
     if tracking:
-        runs = conn.execute(
+        last = conn.execute(f"SELECT {RUN_COLUMNS} FROM ingest_runs ORDER BY id DESC LIMIT 1").fetchone()
+        shown = conn.execute(
+            f"""
+            SELECT {RUN_COLUMNS} FROM ingest_runs
+            WHERE baseline OR new_kev_count > 0 OR delisted_count > 0
+            ORDER BY id DESC LIMIT 1
             """
-            SELECT id, started_at, finished_at, kev_count, epss_score_date, new_kev_count, delisted_count, baseline
-            FROM ingest_runs ORDER BY id DESC LIMIT 2
-            """
-        ).fetchall()
-    latest = runs[0] if runs else None
+        ).fetchone() or last
+    if shown:
+        previous = conn.execute(
+            f"SELECT {RUN_COLUMNS} FROM ingest_runs WHERE id < %s ORDER BY id DESC LIMIT 1", (shown[0],)
+        ).fetchone()
 
-    new_kev, delisted = [], []
-    if latest:
-        params = {"since": since, "run": latest[0]}
-        new_kev = [
-            {**_kev_row(r), "first_seen": r[9].isoformat(), "baseline": r[10]}
-            for r in conn.execute(NEW_KEV_QUERY, params).fetchall()
-        ]
+    params = {"since": since, "run": shown and shown[0], "tz": tz, "limit": NEW_KEV_LIMIT}
+    rows, delisted = [], []
+    if shown:
+        rows = conn.execute(NEW_KEV_QUERY, params).fetchall()
         delisted = [
             {"cve_id": c, "vendor_project": v, "product": p, "vulnerability_name": n, "delisted_at": d.isoformat()}
             for c, v, p, n, d in conn.execute(
                 """
                 SELECT cve_id, vendor_project, product, vulnerability_name, delisted_at FROM kev_seen
                 WHERE CASE WHEN %(since)s::date IS NULL THEN delisted_run = %(run)s
-                           ELSE delisted_at::date >= %(since)s::date END
+                           ELSE (delisted_at AT TIME ZONE %(tz)s)::date >= %(since)s::date END
                 ORDER BY cve_id
                 """,
                 params,
             ).fetchall()
         ]
     elif since is not None:
-        new_kev = [
-            {**_kev_row(r), "first_seen": None, "baseline": True}
-            for r in conn.execute(NEW_KEV_BY_DATE_ADDED, {"since": since}).fetchall()
-        ]
+        rows = conn.execute(NEW_KEV_BY_DATE_ADDED, params).fetchall()
+    new_kev = [
+        {**_kev_row(r), "first_seen": r[9] and r[9].isoformat(), "baseline": r[10]} for r in rows
+    ]
 
     due = conn.execute(
         """
         SELECT k.cve_id, k.vendor_project, k.product, k.vulnerability_name, k.date_added, k.due_date,
                k.ransomware_use, e.epss, e.percentile
         FROM kev k LEFT JOIN epss e USING (cve_id)
-        WHERE k.due_date BETWEEN current_date AND current_date + %s
+        WHERE k.due_date BETWEEN %(today)s::date AND %(today)s::date + %(days)s
         ORDER BY k.due_date, k.cve_id
         """,
-        (DUE_SOON_DAYS,),
+        {"today": today, "days": DUE_SOON_DAYS},
     ).fetchall()
-    overdue, today = conn.execute(
-        "SELECT count(*) FILTER (WHERE due_date < current_date), current_date FROM kev"
-    ).fetchone()
+    overdue = conn.execute("SELECT count(*) FROM kev WHERE due_date < %s", (today,)).fetchone()[0]
 
     return {
         "since": since.isoformat() if since else None,
-        "tracking": bool(runs),
-        "run": _run(latest),
-        "previous_run": _run(runs[1]) if len(runs) > 1 else None,
+        "tz": tz,
+        "tracking": last is not None,
+        "run": _run(shown),
+        "previous_run": _run(previous),
+        "last_run": _run(last),
         "new_kev": new_kev,
+        "new_kev_total": rows[0][11] if rows else 0,
         "delisted": delisted,
         "epss_jumps": epss_jumps(conn),
         "due_soon": {
