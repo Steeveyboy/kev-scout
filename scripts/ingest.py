@@ -2,15 +2,14 @@
 
 Idempotent: each run replaces the contents of kev, epss, and attack_techniques
 in a single transaction, so a failed run leaves the previous data in place.
-The same transaction adds the day's EPSS scores to the history, epss_changes,
-storing only the scores that changed since the day before (replacing that day
-if it is already there), so history grows by one day per run.
+The same transaction appends the day's EPSS scores to epss_history
+(replacing that day if it is already there), so history grows by one day per run.
 
     ./scripts/fetch-data.sh
     uv run --env-file .env scripts/ingest.py
 
-Backfill past EPSS days (off by default; only loads days not listed in
-epss_history_days, and commits each day, so it can be stopped and re-run):
+Backfill past EPSS days (off by default; only loads days not already in
+epss_history, and commits each day, so it can be stopped and re-run):
 
     EPSS_HISTORY_DAYS=90 ./scripts/fetch-data.sh
     uv run --env-file .env scripts/ingest.py --epss-backfill
@@ -24,11 +23,11 @@ in kev_seen, so the "What changed" digest (/api/digest) can list new KEV
 entries. The first run on an empty kev_seen records the whole catalog as the
 baseline instead of reporting it all as new.
 
-Move a database from the old one-row-per-CVE-per-day table (epss_history) to
-epss_changes, once (one day per transaction, resumable; epss_history is only read):
+Thin old history to one day a week (off by default): keep every day for the
+last 30 days and only Mondays before that.
 
-    uv run --env-file .env scripts/ingest.py --epss-compact --dry-run           # what would be copied
-    uv run --env-file .env scripts/ingest.py --epss-compact --verify            # copy, then check every day
+    uv run --env-file .env scripts/ingest.py --epss-thin --dry-run              # what would go
+    uv run --env-file .env scripts/ingest.py --epss-thin [--keep-daily 30]
 
 Recompute the cyber risk indexes (feature #20) over every loaded day, after
 the daily load (about 3 minutes for a year; replaces the index tables whole):
@@ -53,7 +52,7 @@ import psycopg
 
 # The app package is installed in the venv (uv sync), so ingest can read EPSS history
 # the one way everything else does, and share the index definitions with the page.
-from app.epss_history import DAY_STATE, day_state_params, loaded_days, scores_on
+from app.epss_history import loaded_days, scores_on
 from app.risk_index import BROAD_THRESHOLD, HALT_DAYS, INDEXES, kev_indexes_of
 
 RAW = Path(__file__).resolve().parent.parent / "data" / "raw"
@@ -94,53 +93,26 @@ CREATE TABLE IF NOT EXISTS epss (
 CREATE TABLE IF NOT EXISTS epss_history_days (
     score_date    date PRIMARY KEY,
     model_version text NOT NULL,
-    row_count     integer NOT NULL DEFAULT 0,
+    row_count     integer NOT NULL,
     loaded_at     timestamptz NOT NULL DEFAULT now()
 );
--- row_count: rows in the old epss_history table for that day. Kept as it was for
--- days loaded before feature #6 option 3; 0 for every day loaded since (ingest no
--- longer writes epss_history), and meaningless once epss_history is dropped.
-ALTER TABLE epss_history_days ALTER COLUMN row_count SET DEFAULT 0;
--- Set when the old --epss-thin removed the day's rows (row_count is then 0). The
--- day stays listed so the backfill treats it as done and never loads it again.
+-- Set when --epss-thin removed the day's rows (row_count is then 0). The day
+-- stays listed so the backfill treats it as done and never loads it again.
 ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS thinned_at timestamptz;
--- For epss_changes: is_baseline = every CVE stored that day (first day, model
--- change, or the day after a day a backfill loaded into the past); cves_scored =
--- CVEs with a score that day (NULL for a thinned day); changes_stored = rows in
--- epss_changes for that day, NULL until --epss-compact has moved the day over from
--- epss_history (0 for a thinned day).
-ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS is_baseline boolean;
-ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS cves_scored integer;
-ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS changes_stored integer;
--- Set when a backfill loaded a day just before this one and rewrote this day as a
--- baseline of what it rebuilt to: its rows then hold carried percentiles (within
--- PERCENTILE_STEP), not the ones published that day. epss stays exact.
-ALTER TABLE epss_history_days ADD COLUMN IF NOT EXISTS rewritten_at timestamptz;
 
--- EPSS history, storing only changes (feature #6 option 3). One row per CVE per
--- day its score changed versus the previous scored day; epss NULL: the CVE stopped
--- being scored that day. A baseline day stores every CVE. A CVE's score on day X
--- is its latest row on or before X (app/epss_history.py). Keyed by CVE first, so
--- that lookup is one index range; about 1% of a day's scores change. The key
--- INCLUDEs the scores, so rebuilding a whole day is one backward index-only scan
--- from the last baseline, with no sort (~0.7 s instead of 9 s for 420k CVEs). Work
--- by date (replacing one day) reads the table instead: it is small.
-CREATE TABLE IF NOT EXISTS epss_changes (
-    cve_id     text NOT NULL,
+-- Every CVE's score for every loaded day (~420k rows a day). Keyed by date
+-- first: questions compare whole days, and a day is replaced or skipped as a unit.
+CREATE TABLE IF NOT EXISTS epss_history (
     score_date date NOT NULL,
-    epss       real,
-    percentile real,
-    PRIMARY KEY (cve_id, score_date) INCLUDE (epss, percentile)
+    cve_id     text NOT NULL,
+    epss       real NOT NULL,
+    percentile real NOT NULL,
+    PRIMARY KEY (score_date, cve_id)
 );
 
--- The old store, one row per CVE per loaded day (~420k a day), is no longer
--- created or written: epss_history (score_date, cve_id, epss, percentile). On a
--- database that has it, --epss-compact copies it into epss_changes and --verify
--- checks the copy against it; then it can be dropped (docs/developer-setup.md).
-
 -- Summary numbers per day, for the EPSS trends page (/epss). Computed once per day
--- at ingest, from the day's full list of scores, because computing them live means
--- rebuilding every day. Thinned days kept theirs, so the trend stays daily.
+-- at ingest, because computing them live means reading all of epss_history. Kept
+-- when --epss-thin deletes a day's rows, so the trend stays daily after thinning.
 CREATE TABLE IF NOT EXISTS epss_history_stats (
     score_date    date PRIMARY KEY,
     model_version text NOT NULL,
@@ -156,8 +128,8 @@ CREATE TABLE IF NOT EXISTS epss_history_stats (
 );
 
 -- The biggest EPSS risers and fallers per day, for the EPSS trends page. Computed by
--- --epss-movers (make movers), meant to run daily after ingest: rebuilding and
--- comparing two whole days takes seconds, too slow to do on every page load.
+-- --epss-movers (make movers), meant to run daily after ingest: comparing two whole
+-- days takes about 2 s per window, too slow to do on every page load.
 CREATE TABLE IF NOT EXISTS epss_movers (
     score_date  date NOT NULL,       -- the later day
     window_days integer NOT NULL,    -- 1, 7 or 30
@@ -389,167 +361,71 @@ def load_epss(cur):
     return count
 
 
-# One day's summary row for epss_history_stats, from a table holding that day's full
-# list of scores (cve_id, epss, percentile): epss itself at the daily ingest, the
-# day_scores temp table in the backfill and when catching up.
+# One day's (or several days') summary row for epss_history_stats; takes a list of dates.
 DAY_STATS = """
 INSERT INTO epss_history_stats
-SELECT %(day)s, %(model)s, count(*), avg(epss),
-       percentile_cont(0.5) WITHIN GROUP (ORDER BY epss),
-       percentile_cont(0.9) WITHIN GROUP (ORDER BY epss),
-       percentile_cont(0.99) WITHIN GROUP (ORDER BY epss),
-       count(*) FILTER (WHERE epss >= 0.01), count(*) FILTER (WHERE epss >= 0.1),
-       count(*) FILTER (WHERE epss >= 0.5), count(*) FILTER (WHERE epss >= 0.9)
-FROM {source}
+SELECT d.score_date, d.model_version, count(*), avg(h.epss),
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY h.epss),
+       percentile_cont(0.9) WITHIN GROUP (ORDER BY h.epss),
+       percentile_cont(0.99) WITHIN GROUP (ORDER BY h.epss),
+       count(*) FILTER (WHERE h.epss >= 0.01), count(*) FILTER (WHERE h.epss >= 0.1),
+       count(*) FILTER (WHERE h.epss >= 0.5), count(*) FILTER (WHERE h.epss >= 0.9)
+FROM epss_history_days d JOIN epss_history h USING (score_date)
+WHERE d.score_date = ANY(%s)
+GROUP BY d.score_date, d.model_version
 ON CONFLICT (score_date) DO UPDATE SET
     model_version = EXCLUDED.model_version, cves = EXCLUDED.cves, mean = EXCLUDED.mean,
     p50 = EXCLUDED.p50, p90 = EXCLUDED.p90, p99 = EXCLUDED.p99,
     ge_01 = EXCLUDED.ge_01, ge_10 = EXCLUDED.ge_10, ge_50 = EXCLUDED.ge_50, ge_90 = EXCLUDED.ge_90
 """
 
-# The epss_changes rows for one day, from that day's scores ({today}) and the scores
-# of the scored day before it ({before}): on a baseline day every CVE, otherwise only
-# CVEs that are new, whose epss changed, or whose percentile moved PERCENTILE_STEP or
-# more from the one last stored; on both, an epss NULL row for each CVE that was
-# scored before and is not any more.
-# Why the percentile only counts past a step: it is a rank among all CVEs, so it
-# moves a little for ~99% of CVEs every day (new CVEs push everyone along), while
-# epss changes for ~1%. Storing every percentile move would store nearly every row
-# again (47M rows for 2026, as many as the old table); ignoring it lets the carried
-# percentile drift by up to 0.106 within one model. The step keeps it within 0.01.
-PERCENTILE_STEP = 0.01
-DAY_DIFF = """
-INSERT INTO epss_changes (cve_id, score_date, epss, percentile)
-SELECT cve_id, %(day)s, t.epss, t.percentile
-FROM {today} t FULL JOIN {before} p USING (cve_id)
-WHERE %(baseline)s OR t.cve_id IS NULL OR p.cve_id IS NULL OR t.epss <> p.epss
-   OR abs(t.percentile - p.percentile) >= %(step)s
-"""
-
-# Scored days: loaded, not thinned, with scores (see app/epss_history.py).
-PREV_DAY = """
-SELECT score_date, model_version FROM epss_history_days
-WHERE score_date < %s AND thinned_at IS NULL AND cves_scored > 0
-ORDER BY score_date DESC LIMIT 1
-"""
-NEXT_DAY = """
-SELECT score_date, model_version FROM epss_history_days
-WHERE score_date > %s AND thinned_at IS NULL AND cves_scored > 0
-ORDER BY score_date LIMIT 1
-"""
-
-
-def store_day(cur, score_date, model_version, stats=True):
-    """Store one day of EPSS scores in epss_changes, from the temp table day_scores
-    (cve_id, epss, percentile) holding every CVE scored that day.
-
-    The day is compared with the scored day before it, rebuilt from epss_changes.
-    It is a baseline (every CVE stored) if there is no day before it or the model
-    changed. Re-running a day replaces it. If a scored day follows (a backfill into
-    the past), that day is rewritten as a baseline of what it rebuilt to before, so
-    it and every day after it rebuild exactly as before. Runs inside the caller's
-    transaction.
-    Returns (is_baseline, rows stored, CVEs scored)."""
-    prev = cur.execute(PREV_DAY, (score_date,)).fetchone()
-    nxt = cur.execute(NEXT_DAY, (score_date,)).fetchone()
-
-    cur.execute("DROP TABLE IF EXISTS prev_state, next_state")
-    if prev:
-        cur.execute("CREATE TEMP TABLE prev_state ON COMMIT DROP AS " + DAY_STATE, day_state_params(cur, prev[0]))
-    else:
-        cur.execute("CREATE TEMP TABLE prev_state ON COMMIT DROP AS SELECT * FROM day_scores LIMIT 0")
-    if nxt:
-        # Rebuilt now, before this day's rows change what the next day rebuilds to.
-        cur.execute("CREATE TEMP TABLE next_state ON COMMIT DROP AS " + DAY_STATE, day_state_params(cur, nxt[0]))
-    # Fresh temp tables have no statistics; without them the planner guesses badly.
-    cur.execute("ANALYZE day_scores, prev_state" + (", next_state" if nxt else ""))
-
-    baseline = prev is None or prev[1] != model_version
-    cur.execute("DELETE FROM epss_changes WHERE score_date = %s", (score_date,))
-    cur.execute(DAY_DIFF.format(today="day_scores", before="prev_state"),
-                {"day": score_date, "baseline": baseline, "step": PERCENTILE_STEP})
-    stored = cur.rowcount
-    scored = cur.execute("SELECT count(*) FROM day_scores").fetchone()[0]
-    cur.execute(
-        """
-        INSERT INTO epss_history_days (score_date, model_version, is_baseline, cves_scored, changes_stored)
-        VALUES (%s, %s, %s, %s, %s)
-        ON CONFLICT (score_date) DO UPDATE
-        SET model_version = EXCLUDED.model_version, is_baseline = EXCLUDED.is_baseline,
-            cves_scored = EXCLUDED.cves_scored, changes_stored = EXCLUDED.changes_stored,
-            loaded_at = now(), thinned_at = NULL, rewritten_at = NULL
-        """,
-        (score_date, model_version, baseline, scored, stored),
-    )
-    if stats:
-        cur.execute(DAY_STATS.format(source="day_scores"), {"day": score_date, "model": model_version})
-
-    if nxt:
-        # The next day was stored relative to the day before this one, and every later
-        # day relative to it. It must rebuild to exactly what it did, carried
-        # percentiles included, or the days after it would drift past PERCENTILE_STEP.
-        # So it becomes a baseline holding its previous state (plus an epss NULL row
-        # for CVEs this day has and it does not). A backfill that extends history into
-        # the past costs nothing extra: the old first day was a baseline already.
-        cur.execute("DELETE FROM epss_changes WHERE score_date = %s", (nxt[0],))
-        cur.execute(DAY_DIFF.format(today="next_state", before="day_scores"),
-                    {"day": nxt[0], "baseline": True, "step": PERCENTILE_STEP})
-        next_stored = cur.rowcount
-        cur.execute(
-            "UPDATE epss_history_days SET is_baseline = true, changes_stored = %s, rewritten_at = now()"
-            " WHERE score_date = %s",
-            (next_stored, nxt[0]),
-        )
-        print(f"    {nxt[0]} rewritten as a baseline after {score_date}: {next_stored} rows")
-    return baseline, stored, scored
-
-
-def check_compacted(conn):
-    """Stop if days are still only in the old epss_history table: a new day must be
-    stored relative to the days before it, which must be in epss_changes first."""
-    pending = conn.execute("SELECT count(*) FROM epss_history_days WHERE changes_stored IS NULL").fetchone()[0]
-    if pending:
-        sys.exit(f"epss_history_days: {pending} days are not in epss_changes yet. "
-                 "Run `make compact` (scripts/ingest.py --epss-compact) first; see docs/developer-setup.md.")
-
 
 def append_epss_history(cur):
-    """Store the day just loaded into epss in epss_changes (see store_day).
+    """Copy the day just loaded into epss from epss to epss_history.
     Re-running on the same day replaces that day instead of duplicating it."""
     score_date, model_version = cur.execute("SELECT score_date, model_version FROM epss LIMIT 1").fetchone()
-    cur.execute("DROP TABLE IF EXISTS day_scores")
-    cur.execute("CREATE TEMP TABLE day_scores ON COMMIT DROP AS SELECT cve_id, epss, percentile FROM epss")
-    baseline, stored, scored = store_day(cur, score_date, model_version)
-    return score_date, baseline, stored, scored
+    cur.execute("DELETE FROM epss_history WHERE score_date = %s", (score_date,))
+    cur.execute(
+        "INSERT INTO epss_history (score_date, cve_id, epss, percentile) "
+        "SELECT score_date, cve_id, epss, percentile FROM epss"
+    )
+    count = cur.rowcount
+    cur.execute(
+        """
+        INSERT INTO epss_history_days (score_date, model_version, row_count) VALUES (%s, %s, %s)
+        ON CONFLICT (score_date) DO UPDATE
+        SET model_version = EXCLUDED.model_version, row_count = EXCLUDED.row_count, loaded_at = now(),
+            thinned_at = NULL
+        """,
+        (score_date, model_version, count),
+    )
+    cur.execute(DAY_STATS, ([score_date],))
+    return score_date, count
 
 
 def fill_missing_stats(conn):
-    """Compute epss_history_stats for scored days that have none yet, rebuilding each
-    day from epss_changes (a second or two per day). Normally that is nothing: the
-    daily ingest and the backfill compute each day as they store it. A thinned day
-    with no stats has nothing left to compute them from, so it stays without."""
-    days = conn.execute(
+    """Compute epss_history_stats for loaded days that have rows but no stats yet.
+    Normally that is nothing; the first run after epss_history_stats was added
+    catches up every day already loaded, in one pass over epss_history (about
+    1.5 minutes for 338 days; one query per day took 5). A thinned day with no
+    stats has no rows left to compute them from, so it stays without."""
+    days = [d for (d,) in conn.execute(
         """
-        SELECT d.score_date, d.model_version FROM epss_history_days d
+        SELECT d.score_date FROM epss_history_days d
         LEFT JOIN epss_history_stats s USING (score_date)
-        WHERE s.score_date IS NULL AND d.thinned_at IS NULL AND d.cves_scored > 0
+        WHERE s.score_date IS NULL AND d.row_count > 0
         ORDER BY d.score_date
         """
-    ).fetchall()
+    ).fetchall()]
     if days:
-        print(f"  epss_history_stats: computing {len(days)} days, {days[0][0]} to {days[-1][0]}...")
-    for score_date, model_version in days:
-        with conn.transaction(), conn.cursor() as cur:
-            cur.execute("DROP TABLE IF EXISTS day_scores")
-            cur.execute("CREATE TEMP TABLE day_scores ON COMMIT DROP AS " + DAY_STATE, day_state_params(cur, score_date))
-            cur.execute(DAY_STATS.format(source="day_scores"), {"day": score_date, "model": model_version})
+        print(f"  epss_history_stats: computing {len(days)} days, {days[0]} to {days[-1]}...")
+        conn.execute(DAY_STATS, (days,))
     return len(days)
 
 
 def backfill_epss_history(conn, delete_loaded=False):
-    """Load every file in data/raw/epss/history/ whose day is not in epss_history_days yet.
+    """Load every file in data/raw/epss/history/ whose day is not in epss_history yet.
     Each day is its own transaction, so an interrupted run keeps the days it finished.
-    A day earlier than days already stored rewrites the next day's rows (store_day).
 
     delete_loaded: delete a file once its day is in the database, either just
     committed or already loaded by an earlier run. A file whose load failed, or
@@ -562,7 +438,6 @@ def backfill_epss_history(conn, delete_loaded=False):
         print(f"epss_history: no files in {EPSS_HISTORY_DIR}, nothing to load "
               "(download with EPSS_HISTORY_DAYS=90 ./scripts/fetch-data.sh)")
         return
-    check_compacted(conn)
     # One query for every loaded day; the loop then never asks the database per file.
     loaded = {d for (d,) in conn.execute("SELECT score_date::text FROM epss_history_days").fetchall()}
 
@@ -584,17 +459,20 @@ def backfill_epss_history(conn, delete_loaded=False):
                 in_db = True
             else:
                 with conn.transaction(), conn.cursor() as cur:  # commits when the block ends
-                    cur.execute("DROP TABLE IF EXISTS day_scores")
-                    cur.execute("CREATE TEMP TABLE day_scores (cve_id text, epss real, percentile real) ON COMMIT DROP")
-                    with cur.copy("COPY day_scores (cve_id, epss, percentile) FROM STDIN") as copy:
+                    count = 0
+                    with cur.copy("COPY epss_history (score_date, cve_id, epss, percentile) FROM STDIN") as copy:
                         for row in csv.DictReader(f):
-                            copy.write_row((row["cve"], row["epss"], row["percentile"]))
-                    baseline, stored, scored = store_day(cur, score_date, meta["model_version"])
+                            copy.write_row((score_date, row["cve"], row["epss"], row["percentile"]))
+                            count += 1
+                    cur.execute(
+                        "INSERT INTO epss_history_days (score_date, model_version, row_count) VALUES (%s, %s, %s)",
+                        (score_date, meta["model_version"], count),
+                    )
+                    cur.execute(DAY_STATS, ([score_date],))
                 loaded.add(score_date)
                 added += 1
                 in_db = True
-                kind = "baseline" if baseline else "changes"
-                print(f"  {score_date}  {meta['model_version']}  {scored:>7} CVEs, {stored:>7} rows stored ({kind})")
+                print(f"  {score_date}  {meta['model_version']}  {count:>7} rows")
 
         # Only here: the transaction has committed and the file is closed.
         if delete_loaded and in_db:
@@ -606,7 +484,7 @@ def backfill_epss_history(conn, delete_loaded=False):
                 delete_error = delete_error or e
 
     total = conn.execute("SELECT count(*), min(score_date), max(score_date) FROM epss_history_days").fetchone()
-    print(f"epss history: {added} days added, {skipped} already loaded; now {total[0]} days, {total[1]} to {total[2]}")
+    print(f"epss_history: {added} days added, {skipped} already loaded; now {total[0]} days, {total[1]} to {total[2]}")
     if delete_loaded:
         print(f"files: {deleted} deleted" + (f", {kept} kept because they could not be deleted ({delete_error})" if kept else ""))
 
@@ -648,12 +526,14 @@ def load_attack(cur):
 MOVERS_WINDOWS = (1, 7, 30)  # days; the trends page offers these three
 MOVERS_TOP = 10
 
-# Compares two whole days, rebuilt into the temp tables movers_now and movers_then,
-# once, then takes both ends of the list.
+# Compares two whole days (~420k rows each) once, then takes both ends of the list.
+# A plain SELECT, so it can also be run on its own to preview the result.
 MOVERS_SELECT = """
 WITH d AS MATERIALIZED (
     SELECT a.cve_id, b.epss AS was, a.epss AS now, a.epss - b.epss AS change
-    FROM movers_now a JOIN movers_then b USING (cve_id)
+    FROM epss_history a
+    JOIN epss_history b ON b.score_date = %(then)s AND b.cve_id = a.cve_id
+    WHERE a.score_date = %(now)s
 )
 (SELECT %(now)s::date, %(days)s, 'riser', row_number() OVER (ORDER BY change DESC, cve_id),
         cve_id, was, now, change, %(then)s::date, %(same_model)s
@@ -666,42 +546,35 @@ UNION ALL
 
 
 def compute_epss_movers(conn):
-    """Store the top risers and fallers for the latest scored day, over each window
-    in MOVERS_WINDOWS. Each window compares that day with the latest scored day at
-    least window_days before it (thinned days have no scores and are passed over).
-    Both days are rebuilt from epss_changes. Re-running replaces that day's movers,
-    so the daily job can run more than once."""
-    check_compacted(conn)
+    """Store the top risers and fallers for the latest day that has rows, over each
+    window in MOVERS_WINDOWS. Each window compares that day with the latest loaded
+    day at least window_days before it (thinned days have no rows and are passed over).
+    Re-running replaces that day's movers, so the daily job can run more than once."""
     latest = conn.execute(
-        """
-        SELECT score_date, model_version FROM epss_history_days
-        WHERE thinned_at IS NULL AND cves_scored > 0 ORDER BY score_date DESC LIMIT 1
-        """
+        "SELECT score_date, model_version FROM epss_history_days WHERE row_count > 0 ORDER BY score_date DESC LIMIT 1"
     ).fetchone()
     if not latest:
         print("epss_movers: no EPSS history loaded, nothing to compare")
         return
     now, now_model = latest
     print(f"epss_movers: latest loaded day {now} (model {now_model})")
-    # A day just stored adds thousands of rows. Until autovacuum analyzes them, the
-    # planner can misjudge the rebuild; analyzing first keeps the plan predictable.
+    # The ingest just added ~420k rows for a new day. Until autovacuum analyzes them, the
+    # planner thinks that day is nearly empty and can pick a plan that runs for hours.
     t = time.monotonic()
-    conn.execute("ANALYZE epss_changes")
-    print(f"  analyzed epss_changes ({time.monotonic() - t:.1f}s)")
+    conn.execute("ANALYZE epss_history")
+    print(f"  analyzed epss_history ({time.monotonic() - t:.1f}s)")
     # A bad plan should fail in a minute or two, not run on in the database after the job is killed.
     conn.execute("SET statement_timeout = '120s'")
     start = time.monotonic()
     with conn.transaction():
         t = time.monotonic()
         conn.execute("DELETE FROM epss_movers WHERE score_date = %s", (now,))
-        conn.execute("CREATE TEMP TABLE movers_now ON COMMIT DROP AS " + DAY_STATE, day_state_params(conn, now))
-        conn.execute("ANALYZE movers_now")
-        print(f"  rebuilt {now} ({time.monotonic() - t:.1f}s)")
+        print(f"  cleared earlier movers for {now} ({time.monotonic() - t:.1f}s)")
         for days in MOVERS_WINDOWS:
             earlier = conn.execute(
                 """
                 SELECT score_date, model_version FROM epss_history_days
-                WHERE thinned_at IS NULL AND cves_scored > 0 AND score_date <= %s::date - %s::int
+                WHERE row_count > 0 AND score_date <= %s::date - %s::int
                 ORDER BY score_date DESC LIMIT 1
                 """,
                 (now, days),
@@ -710,12 +583,9 @@ def compute_epss_movers(conn):
                 print(f"  {days:>2}-day window: no loaded day on or before {days} days earlier, skipped")
                 continue
             then, then_model = earlier
-            # Printed before the work, so if a run hangs the last line names the window it is stuck on.
+            # Printed before the join, so if a run hangs the last line names the window it is stuck on.
             print(f"  {days:>2}-day window: comparing {then} -> {now}...")
             t = time.monotonic()
-            conn.execute("DROP TABLE IF EXISTS movers_then")
-            conn.execute("CREATE TEMP TABLE movers_then ON COMMIT DROP AS " + DAY_STATE, day_state_params(conn, then))
-            conn.execute("ANALYZE movers_then")
             conn.execute(
                 "INSERT INTO epss_movers (score_date, window_days, direction, rank, cve_id, was, now, change,"
                 " from_date, same_model)" + MOVERS_SELECT,
@@ -906,133 +776,50 @@ def compute_indexes(conn):
           f"{carried_total} member-days priced at a carried score ({time.monotonic() - t0:.0f}s)")
 
 
-def compact_epss_history(conn, dry_run=False):
-    """Feature #6 option 3: copy the old epss_history table (every CVE, every day)
-    into epss_changes (only changes), oldest day first.
+def thin_epss_history(conn, keep_daily=30, dry_run=False):
+    """Option 2 in .github/feature-ideas.md: keep every day for the last
+    `keep_daily` days, and only Mondays before that.
 
-    Each day is its own transaction and a day already copied (changes_stored set)
-    is skipped, so it can be stopped and re-run. epss_history is only read, never
-    changed: it stays as the reference for --verify until you drop it. A thinned
-    day has no rows: it is only marked done (changes_stored 0). The next scored day
-    is compared with the scored day before the gap."""
-    if conn.execute("SELECT to_regclass('epss_history')").fetchone()[0] is None:
-        print("epss_history: no such table, nothing to compact")
-        return
+    Mondays, to match fetch-data.sh EPSS_HISTORY_WEEKS. The cut-off uses the
+    database's current_date (UTC). Each day is deleted in its own transaction,
+    so it can be stopped and re-run. A thinned day stays in epss_history_days
+    with thinned_at set and row_count 0, so the backfill does not reload it.
+    """
     days = conn.execute(
         """
-        SELECT score_date, model_version, row_count, thinned_at IS NOT NULL FROM epss_history_days
-        WHERE changes_stored IS NULL ORDER BY score_date
-        """
+        SELECT score_date, row_count FROM epss_history_days
+        WHERE score_date < current_date - %s::int
+          AND extract(isodow FROM score_date) <> 1   -- 1 = Monday
+          AND thinned_at IS NULL
+        ORDER BY score_date
+        """,
+        (keep_daily,),
     ).fetchall()
-    with_rows = [d for d in days if d[2] > 0]
-    print(f"epss_history -> epss_changes: {len(days)} days to compact, {len(with_rows)} with rows "
-          f"({sum(d[2] for d in with_rows)} rows), {len(days) - len(with_rows)} thinned")
+    cutoff = conn.execute("SELECT current_date - %s::int", (keep_daily,)).fetchone()[0]
+    rows = sum(n for _, n in days)
+    print(f"epss_history: thinning days before {cutoff} to Mondays: {len(days)} days, {rows} rows to remove")
     if dry_run or not days:
         if dry_run:
-            print("dry run: nothing written")
+            print("dry run: nothing deleted")
         return
 
-    start = time.monotonic()
-    for i, (score_date, model_version, row_count, thinned) in enumerate(days, start=1):
-        t = time.monotonic()
-        with conn.transaction(), conn.cursor() as cur:
-            if row_count == 0:  # thinned: listed, no scores
-                cur.execute(
-                    "UPDATE epss_history_days SET is_baseline = false, cves_scored = NULL, changes_stored = 0"
-                    " WHERE score_date = %s",
-                    (score_date,),
-                )
-                continue
-            cur.execute("DROP TABLE IF EXISTS day_scores")
-            cur.execute(
-                "CREATE TEMP TABLE day_scores ON COMMIT DROP AS"
-                " SELECT cve_id, epss, percentile FROM epss_history WHERE score_date = %s",
+    for i, (score_date, _) in enumerate(days, start=1):
+        with conn.transaction():
+            # The primary key starts with score_date, so this reads one contiguous index range.
+            conn.execute("DELETE FROM epss_history WHERE score_date = %s", (score_date,))
+            conn.execute(
+                "UPDATE epss_history_days SET row_count = 0, thinned_at = now() WHERE score_date = %s",
                 (score_date,),
             )
-            # The day keeps the stats it already has (computed from the same rows).
-            baseline, stored, scored = store_day(cur, score_date, model_version, stats=False)
-            if scored != row_count:
-                raise RuntimeError(f"{score_date}: read {scored} rows, epss_history_days says {row_count}")
-        kind = "baseline" if baseline else "changes"
-        print(f"  {i}/{len(days)}  {score_date}  {scored:>7} CVEs -> {stored:>7} rows ({kind}, {time.monotonic() - t:.1f}s)")
+        if i % 25 == 0 or i == len(days):
+            print(f"  {i}/{len(days)} days thinned (last: {score_date})")
 
-    conn.execute("ANALYZE epss_changes")
-    print(f"epss_changes: {len(days)} days compacted ({time.monotonic() - start:.0f}s)")
-    print_sizes(conn)
-
-
-def print_sizes(conn):
-    for table in ("epss_history", "epss_changes"):
-        if conn.execute("SELECT to_regclass(%s)", (table,)).fetchone()[0] is None:
-            continue
-        size, = conn.execute(
-            "SELECT pg_size_pretty(pg_total_relation_size(%s::regclass))", (table,)
-        ).fetchone()
-        print(f"  {table}: {size} on disk, indexes included")
-
-
-# One day rebuilt from epss_changes and compared with the same day in epss_history.
-# Written independently of DAY_STATE (no baseline shortcut: the latest row on or
-# before the day, over all of epss_changes), so it checks that query too.
-# Columns: CVEs only in epss_changes, only in epss_history, epss differs, percentile
-# differs on a row stored that day (not checked on a day a backfill rewrote: it
-# holds carried percentiles), percentile off by PERCENTILE_STEP or more (all must
-# be 0); percentile differs at all, and by how much at most (see DAY_DIFF).
-VERIFY_DAY = """
-WITH s AS (
-    SELECT DISTINCT ON (cve_id) cve_id, score_date AS since, epss, percentile
-    FROM epss_changes WHERE score_date <= %(day)s
-    ORDER BY cve_id DESC, score_date DESC
-), h AS (
-    SELECT cve_id, epss, percentile FROM epss_history WHERE score_date = %(day)s
-)
-SELECT count(*) FILTER (WHERE h.cve_id IS NULL AND s.epss IS NOT NULL),
-       count(*) FILTER (WHERE h.cve_id IS NOT NULL AND s.epss IS NULL),
-       count(*) FILTER (WHERE s.epss <> h.epss),
-       count(*) FILTER (WHERE s.since = %(day)s AND NOT %(rewritten)s AND s.percentile <> h.percentile),
-       count(*) FILTER (WHERE abs(s.percentile - h.percentile) >= %(step)s),
-       count(*) FILTER (WHERE s.percentile <> h.percentile),
-       coalesce(max(abs(s.percentile - h.percentile)), 0)
-FROM s FULL JOIN h USING (cve_id)
-"""
-
-
-def verify_epss_changes(conn):
-    """Check every day that still has rows in epss_history against epss_changes:
-    the same CVEs, exactly the same epss, the same percentile wherever a row was
-    stored that day (except on days a backfill rewrote, rewritten_at) and within
-    PERCENTILE_STEP everywhere. Read-only. Prints how
-    far the carried percentiles drift. Returns the number of days that fail."""
-    if conn.execute("SELECT to_regclass('epss_history')").fetchone()[0] is None:
-        print("epss_history: no such table, nothing to verify against")
-        return 0
-    days = conn.execute(
-        """
-        SELECT score_date, row_count, cves_scored, rewritten_at IS NOT NULL FROM epss_history_days
-        WHERE row_count > 0 AND thinned_at IS NULL ORDER BY score_date
-        """
-    ).fetchall()
-    print(f"verify: rebuilding {len(days)} days from epss_changes and comparing with epss_history...")
-    start = time.monotonic()
-    bad = drifted = 0
-    worst = 0.0
-    for score_date, row_count, cves_scored, rewritten in days:
-        extra, missing, epss_differ, stored_pct_differ, pct_far, pct_differ, pct_max = conn.execute(
-            VERIFY_DAY, {"day": score_date, "step": PERCENTILE_STEP, "rewritten": rewritten}
-        ).fetchone()
-        drifted += pct_differ
-        worst = max(worst, pct_max)
-        if extra or missing or epss_differ or stored_pct_differ or pct_far or cves_scored != row_count:
-            bad += 1
-            print(f"  {score_date}  DIFFERS: {extra} extra, {missing} missing, {epss_differ} epss, "
-                  f"{stored_pct_differ} stored percentiles, {pct_far} percentiles off by {PERCENTILE_STEP}+, "
-                  f"cves_scored {cves_scored} vs {row_count} rows")
-    print(f"verify: {len(days) - bad} of {len(days)} days pass (same CVEs, identical epss, percentile within "
-          f"{PERCENTILE_STEP}), {bad} differ "
-          f"({time.monotonic() - start:.0f}s)")
-    print(f"verify: percentiles carried from the last stored row: {drifted} CVE-days differ from "
-          f"that day's published percentile, by at most {worst:.5f}")
-    return bad
+    # Plain VACUUM marks the deleted rows' space as reusable by future appends, without
+    # locking the table. The files only shrink on disk with VACUUM FULL (see below).
+    conn.execute("VACUUM (ANALYZE) epss_history")
+    size = conn.execute("SELECT pg_size_pretty(pg_total_relation_size('epss_history'))").fetchone()[0]
+    print(f"epss_history: {len(days)} days thinned; on disk still {size}. "
+          "To give the space back: VACUUM FULL epss_history; (locks the table while it rewrites it)")
 
 
 def main():
@@ -1041,30 +828,33 @@ def main():
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--epss-backfill", action="store_true",
-                      help="load data/raw/epss/history/ files for days not loaded yet")
+                      help="load data/raw/epss/history/ files for days not in epss_history yet")
     mode.add_argument("--epss-movers", action="store_true",
                       help="store the top EPSS risers and fallers (1, 7, 30 days) for the latest loaded day")
-    mode.add_argument("--epss-compact", action="store_true",
-                      help="copy the old epss_history table into epss_changes (only changes), day by day")
+    mode.add_argument("--epss-thin", action="store_true",
+                      help="delete epss_history rows older than --keep-daily days, except Mondays")
     mode.add_argument("--index", action="store_true",
                       help="recompute the cyber risk indexes over every loaded day (run after ingest, like --epss-movers)")
     parser.add_argument("--delete-loaded", action="store_true",
                         help="with --epss-backfill: delete each file once its day is in the database")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="with --epss-compact: show what would be copied, write nothing")
-    parser.add_argument("--verify", action="store_true",
-                        help="with --epss-compact: then check every day against epss_history (exit 1 if any differs)")
+    parser.add_argument("--keep-daily", type=int, metavar="DAYS",
+                        help="with --epss-thin: days to keep in full (default 30)")
+    parser.add_argument("--dry-run", action="store_true", help="with --epss-thin: show what would go, delete nothing")
     args = parser.parse_args()
     if args.delete_loaded and not args.epss_backfill:
         parser.error("--delete-loaded only applies with --epss-backfill")
-    if (args.dry_run or args.verify) and not args.epss_compact:
-        parser.error("--dry-run and --verify only apply with --epss-compact")
+    if (args.dry_run or args.keep_daily is not None) and not args.epss_thin:
+        parser.error("--keep-daily and --dry-run only apply with --epss-thin")
+    if args.keep_daily is None:
+        args.keep_daily = 30
+    if args.keep_daily < 0:
+        parser.error("--keep-daily must be 0 or more")
 
     dsn = os.environ.get("DATABASE_URL")
     if not dsn:
         sys.exit("DATABASE_URL is not set (see .env.example)")
 
-    if args.epss_backfill or args.epss_compact or args.epss_movers or args.index:
+    if args.epss_backfill or args.epss_thin or args.epss_movers or args.index:
         # connect_timeout and lock_timeout: fail with a clear error instead of waiting on a stuck session.
         with psycopg.connect(dsn, autocommit=True, connect_timeout=30, options="-c lock_timeout=60000") as conn:  # each day commits in its own transaction
             # The backend pid matches pg_stat_activity.pid, to see what a stuck run is waiting on.
@@ -1080,9 +870,7 @@ def main():
             elif args.index:
                 compute_indexes(conn)
             else:
-                compact_epss_history(conn, dry_run=args.dry_run)
-                if args.verify and not args.dry_run and verify_epss_changes(conn):
-                    sys.exit(1)
+                thin_epss_history(conn, keep_daily=args.keep_daily, dry_run=args.dry_run)
         return
 
     missing = [str(p) for p in (KEV_FILE, EPSS_FILE, ATTACK_FILE) if not p.exists()]
@@ -1091,10 +879,6 @@ def main():
 
     with psycopg.connect(dsn, connect_timeout=30, options="-c lock_timeout=60000") as conn, conn.cursor() as cur:
         cur.execute(SCHEMA)
-        # Committed on its own, so the new tables and columns exist even when the check
-        # below stops the run (the web app needs them to tell it is not compacted yet).
-        conn.commit()
-        check_compacted(conn)
         kev_count, catalog_version = load_kev(cur)
         print(f"kev:               {kev_count:>7} rows")
         run_id, new, delisted, baseline, skipped = record_kev_changes(cur, kev_count, catalog_version)
@@ -1106,9 +890,8 @@ def main():
         else:
             print(f"kev changes:       {new:>7} new, {delisted} delisted (run {run_id})")
         print(f"epss:              {load_epss(cur):>7} rows")
-        score_date, epss_baseline, stored, scored = append_epss_history(cur)
-        kind = "baseline, every CVE" if epss_baseline else "changed scores only"
-        print(f"epss_changes:      {stored:>7} rows for {score_date} ({scored} CVEs scored; {kind})")
+        score_date, count = append_epss_history(cur)
+        print(f"epss_history:      {count:>7} rows for {score_date}")
         if caught_up := fill_missing_stats(conn):
             print(f"epss_history_stats: caught up {caught_up} earlier days")
         print(f"attack_techniques: {load_attack(cur):>7} rows")

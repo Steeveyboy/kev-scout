@@ -93,6 +93,8 @@ gh pr create --base main --title "Change-only EPSS history, risk index and analy
 
 ## Part 2: after merging, your local database
 
+> **Superseded on 2026-12-15:** change-only storage was reverted (branch `revert/epss-changes-only`), so there is no compaction step. Skip the `make compact` steps here and in Part 3; ingest runs on the old table as before. To thin to 30 days + weekly: back up, `make index`, then `make thin DRY_RUN=1`, `make thin`, `VACUUM FULL epss_history`.
+
 From now on, ingest refuses to run until the history is compacted. Back up first: it takes 2–3 minutes and needs about 11 GB of disk.
 
 ```bash
