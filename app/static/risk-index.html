@@ -1,0 +1,718 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Risk index · kev-scout</title>
+<script>
+  // Same saved theme as the other pages, applied before the page paints.
+  try {
+    const saved = localStorage.getItem("theme");
+    if (saved) document.documentElement.dataset.theme = saved;
+  } catch {}
+</script>
+<style>
+  /* --s1 / --s2: the two series of the threshold chart, validated as a pair
+     (colour-blind separation and contrast) against each theme's panel colour. */
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
+    --border: #e2e2dc; --accent: #b4441f; --code: #f0efe9; --error: #a61b1b;
+    --chart: #b4441f; --grid: #ecece6;
+    --s1: #2a6fb0; --s2: #b4441f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
+      --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
+      --chart: #e0703f; --grid: #2c2c28;
+      --s1: #5b9bd5; --s2: #e0703f;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
+    --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
+    --chart: #e0703f; --grid: #2c2c28;
+    --s1: #5b9bd5; --s2: #e0703f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; padding: 32px 16px 64px; }
+  a { color: var(--accent); }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h1 span { color: var(--accent); }
+  h2 { font-size: 1rem; margin: 0; }
+  .sub, .muted { color: var(--muted); }
+  .sub { margin: 0 0 24px; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .nav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+  .pill {
+    padding: 4px 10px; font: inherit; font-size: .85rem; cursor: pointer; text-decoration: none; white-space: nowrap;
+    color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: 8px;
+  }
+  .pill:hover { color: var(--text); border-color: var(--muted); }
+  .pill[aria-pressed="true"] { color: var(--text); border-color: var(--text); }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  section { margin-bottom: 12px; }
+
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .tile .value { font-size: 1.9rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .tile .label { color: var(--muted); font-size: .85rem; }
+  .tile .delta { font-size: .8rem; color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 760px) { .tiles, .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pair { grid-template-columns: minmax(0, 1fr); } }
+
+  /* Charts */
+  .chart-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .chart-note { margin: 4px 0 0; font-size: .85rem; }
+  .legend { display: flex; gap: 16px; font-size: .85rem; color: var(--text); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { display: inline-block; width: 16px; height: 2px; border-radius: 1px; }
+  .chart { position: relative; margin-top: 12px; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart svg:focus { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+  .axis text, .note text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .tooltip {
+    position: absolute; pointer-events: none; z-index: 2; padding: 6px 10px; font-size: .8rem; white-space: nowrap;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.12);
+  }
+  .tooltip[hidden] { display: none; }
+  .tooltip .row { display: flex; align-items: center; gap: 6px; }
+  .tooltip .row i { display: inline-block; width: 12px; height: 2px; }
+  .tooltip strong { font-variant-numeric: tabular-nums; }
+  details.data { margin-top: 12px; font-size: .85rem; }
+  details.data summary { cursor: pointer; color: var(--muted); }
+  details.data .scroll { max-height: 320px; overflow: auto; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; width: 100%; }
+  th, td { text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: .85rem; }
+  td.num, th.num { text-align: right; }
+
+  .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tile .what { font-size: .78rem; color: var(--muted); margin-top: 6px; }
+  .report h2 { font-size: 1.25rem; margin: 4px 0 10px; }
+  .report p { margin: 0 0 8px; }
+  .report-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .report-head select { font: inherit; font-size: .85rem; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 3px 6px; }
+  .analyst { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .analyst .note { white-space: pre-wrap; margin: 6px 0 8px; }
+  .analyst .note a { color: var(--accent); }
+  .analyst .unverified-mark { color: var(--error); font-weight: 600; }
+  .analyst .meta { font-size: .8rem; color: var(--muted); }
+  .badge { display: inline-block; font-size: .72rem; font-weight: 600; letter-spacing: .03em; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; margin-left: 6px; text-transform: none; }
+  .badge.checked { color: var(--s1); } .badge.revised { color: var(--accent); } .badge.unverified { color: var(--error); }
+  .kicker { font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .disclaimer { font-weight: 600; color: var(--accent); font-size: .85rem; }
+  .sectors { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+  .sectors .panel { padding: 12px; }
+  .sectors h3 { font-size: .9rem; margin: 0; }
+  .sectors .meta { font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  @media (max-width: 900px) { .sectors { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  /* Clickable index cards open the components panel. */
+  .drill { cursor: pointer; }
+  .drill:hover { border-color: var(--muted); }
+  .drill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .drill[aria-expanded="true"] { border-color: var(--accent); }
+  .drill-hint { font-size: .75rem; color: var(--accent); margin-top: 4px; }
+  .comp-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .comp-head .range { display: flex; gap: 6px; }
+  #components .scroll { max-height: 520px; overflow: auto; margin-top: 8px; }
+  #components table { font-size: .88rem; }
+  #components td:nth-child(n+3), #components th { white-space: nowrap; }
+  #components td:first-child a { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .82rem; font-weight: 600; }
+  .badge.rw { color: var(--error); white-space: nowrap; }  /* the analyst note's .badge, in the error colour */
+  @media (max-width: 760px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  dl.glossary { display: grid; grid-template-columns: minmax(140px, max-content) 1fr; gap: 6px 16px; margin: 8px 0 0; font-size: .9rem; }
+  dl.glossary dt { font-weight: 600; }
+  dl.glossary dd { margin: 0; color: var(--text); }
+  .notes { font-size: .85rem; margin: 8px 0 0; padding-left: 18px; }
+  .notes li { margin-bottom: 4px; }
+  .up { color: var(--s1); } .down { color: var(--s2); }
+  #status { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>kev-scout <span>&#9679;</span> Cyber risk index</h1>
+      <p class="sub" id="subtitle">A daily "stock market" for vulnerability risk, built from EPSS scores. <span class="disclaimer">Not security advice.</span></p>
+    </div>
+    <div class="nav">
+      <a class="pill" href="/dashboard">Dashboard</a>
+      <a class="pill" href="/epss">EPSS trends</a>
+      <a class="pill" href="/">Ask &rarr;</a>
+      <button class="pill" id="theme" type="button" aria-label="Toggle dark mode"></button>
+    </div>
+  </header>
+
+  <p id="status">Loading…</p>
+  <div id="content" hidden>
+    <section class="panel report" id="report">
+      <div class="report-head">
+        <span class="kicker">Market close · <span id="report-date"></span></span>
+        <label class="muted" style="font-size: .85rem">Day <select id="report-day"></select></label>
+      </div>
+      <h2 id="report-headline"></h2>
+      <div id="report-body"></div>
+      <div class="analyst" id="analyst" hidden></div>
+      <p class="disclaimer" style="margin: 8px 0 0">Not security advice.</p>
+    </section>
+
+    <section class="tiles" id="tiles"></section>
+
+    <section class="panel">
+      <div class="chart-head">
+        <h2>KEV Blue Chip and Broad Market</h2>
+        <div class="legend">
+          <span><i style="background: var(--s1)"></i>KEV Blue Chip</span>
+          <span><i style="background: var(--s2)"></i>Broad Market</span>
+        </div>
+      </div>
+      <p class="chart-note muted" id="main-note">Both start at 100. The dashed line is the EPSS model change (a "split"), the shaded band the feed anomaly (a "trading halt"), and the small ticks along the bottom are days with three or more new KEV listings ("IPOs"; the tooltip counts every one).</p>
+      <div class="chart" id="chart-main"></div>
+    </section>
+
+    <section class="pair">
+      <div class="panel">
+        <div class="chart-head"><h2>Fear gauge</h2></div>
+        <p class="chart-note muted">How much Broad Market scores moved since the previous point: the standard deviation of their changes, in EPSS points. Not computed on the split or during the halt.</p>
+        <div class="chart" id="chart-fear"></div>
+      </div>
+      <div class="panel">
+        <div class="chart-head"><h2>Magnificent One</h2></div>
+        <p class="chart-note muted">Microsoft's share of the KEV Blue Chip: its CVEs' EPSS scores as a share of all KEV CVEs' scores.</p>
+        <div class="chart" id="chart-mag"></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="chart-head"><h2>Sectors</h2><span class="muted" id="sector-note" style="font-size: .85rem"></span></div>
+      <p class="chart-note muted">One price-weighted index per sector of KEV, each starting at 100. Sectors come from a fixed vendor and product list; KEV entries it does not cover go to "Other".</p>
+      <div class="sectors" id="sectors"></div>
+    </section>
+
+    <section class="panel" id="components" hidden>
+      <div class="comp-head">
+        <h2 id="comp-title"></h2>
+        <div class="range">
+          <button class="pill" type="button" data-sort="contribution">By contribution</button>
+          <button class="pill" type="button" data-sort="epss">By EPSS</button>
+          <button class="pill" type="button" id="comp-close">Close</button>
+        </div>
+      </div>
+      <p class="chart-note muted" id="comp-note"></p>
+      <div class="scroll" id="comp-table"></div>
+    </section>
+
+    <section class="panel">
+      <h2>What this really means</h2>
+      <p class="chart-note muted">The market words are a joke; the numbers are not. Each term, plainly:</p>
+      <dl class="glossary">
+        <dt>Price</dt><dd>A CVE's EPSS score: FIRST's estimate of the chance it is exploited in the next 30 days, from 0 to 1.</dd>
+        <dt>Index level</dt><dd>The sum of the EPSS scores of every CVE in the basket, divided by a divisor, so the first day reads 100. Before the divisor, the KEV sum is a real quantity: the expected number of those CVEs exploited in the next 30 days, if EPSS is right.</dd>
+        <dt>Price-weighted</dt><dd>Every CVE counts once, however severe it is (like the Dow). A CVE with a high score dominates whether it matters or not. Weighting by CVSS severity is the next step.</dd>
+        <dt>Divisor</dt><dd>A constant changed only when the basket or the scoring changes, set so the change itself does not move the level. It keeps the line comparable across time.</dd>
+        <dt>IPO</dt><dd>A CVE added to CISA's Known Exploited Vulnerabilities catalog. It joins the index at the close of the first day EPSS scores it; the divisor absorbs it.</dd>
+        <dt>Stock split</dt><dd>A new EPSS model version (2026-06-15). Every score moved at once because the model changed, not the world, so the index holds its level that day.</dd>
+        <dt>Trading halt</dt><dd>Days whose EPSS files are known to be wrong (lower scores across most CVEs). The last good level is carried and the days are shaded.</dd>
+        <dt>Broad Market</dt><dd>Every CVE with an EPSS score of at least 1% at the last quarterly rebalance, whether in KEV or not.</dd>
+        <dt>Rebalance</dt><dd>Choosing the Broad Market basket again, on the first day of each quarter. A fixed basket stops the index rising just because more CVEs are published every day.</dd>
+        <dt>Advancers / decliners</dt><dd>How many CVEs in the basket had their score go up or down since the previous point. Most days, most scores do not change.</dd>
+        <dt>Fear gauge</dt><dd>The standard deviation of the Broad Market's score changes since the previous point. High when many scores move a lot at once.</dd>
+        <dt>Magnificent One</dt><dd>Microsoft alone is 22% of KEV entries, far more than any company's weight in a stock index. The chart shows its share of the KEV scores.</dd>
+        <dt>Sector</dt><dd>A group of products: edge devices and VPNs, operating systems, browsers and so on, from a hand-made vendor and product list.</dd>
+      </dl>
+      <ul class="notes muted" id="method-notes"></ul>
+    </section>
+
+    <section class="panel">
+      <details class="data"><summary>Show the daily numbers</summary><div class="scroll" id="table"></div></details>
+    </section>
+  </div>
+</main>
+<script>
+// --- Helpers ------------------------------------------------------------------
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c != null));
+  return node;
+}
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs = {}, text) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text != null) node.textContent = text;
+  return node;
+}
+const fmt = new Intl.NumberFormat();
+const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+// Round down, so 0.99999 shows as 99.9% and never as a certain 100%.
+const pct = (x) => (Math.floor(x * 1000) / 10).toFixed(1);
+// Dates are YYYY-MM-DD in UTC; keep them in UTC so a day never shifts by the viewer's time zone.
+const toMs = (s) => { const [y, m, d] = s.split("-").map(Number); return Date.UTC(y, m - 1, d); };
+const fmtDate = (s, opts = { year: "numeric", month: "short", day: "numeric" }) =>
+  new Date(toMs(s)).toLocaleDateString(undefined, { timeZone: "UTC", ...opts });
+const signed = (n, f = fmt.format) => (n > 0 ? "+" : n < 0 ? "−" : "±") + f(Math.abs(n));
+
+// --- Theme toggle (same behaviour as the other pages) --------------------------
+const themeEl = document.getElementById("theme");
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const isDark = () => (document.documentElement.dataset.theme ?? (darkQuery.matches ? "dark" : "light")) === "dark";
+const showThemeLabel = () => { themeEl.textContent = isDark() ? "☀ Light" : "☾ Dark"; };
+themeEl.addEventListener("click", () => {
+  const next = isDark() ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("theme", next); } catch {}
+  showThemeLabel();
+});
+darkQuery.addEventListener("change", showThemeLabel);
+showThemeLabel();
+
+// --- Load -----------------------------------------------------------------------
+const statusEl = document.getElementById("status");
+const fmt2 = (v) => v.toFixed(2);
+const pctChange = (a, b) => (b ? (a / b - 1) * 100 : 0);
+const signedPct = (x) => (Math.abs(x) < 0.005 ? "±0.00%" : `${x > 0 ? "+" : "−"}${Math.abs(x).toFixed(2)}%`);
+let OV = null;
+
+async function getJSON(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+async function load() {
+  OV = await getJSON("/api/index/overview");
+  const kev = (OV.series.kev || []).map((p) => ({ ...p, t: toMs(p.score_date) }));
+  if (!kev.length) {
+    statusEl.textContent = "No index computed yet. Run make index (scripts/ingest.py --index) after the ingest.";
+    return;
+  }
+  statusEl.hidden = true;
+  document.getElementById("content").hidden = false;
+  const first = kev[0], last = kev[kev.length - 1];
+  document.getElementById("subtitle").firstChild.textContent =
+    `A daily "stock market" for vulnerability risk, built from EPSS scores. ${kev.length} points, ` +
+    `${fmtDate(first.score_date)} to ${fmtDate(last.score_date)}. `;
+
+  // Chart decorations from the KEV events: splits, the halt band, IPO days.
+  const ev = OV.events.filter((e) => e.index_id === "kev");
+  const marks = {
+    splits: ev.filter((e) => e.kind === "split").map((e) => e.date),
+    halts: kev.filter((p) => p.halted).map((p) => p.score_date),
+    ipos: Object.fromEntries(ev.filter((e) => e.kind === "addition").map((e) => [e.date, e.cves.length])),
+  };
+
+  const byDate = (id) => Object.fromEntries((OV.series[id] || []).map((p) => [p.score_date, p]));
+  const broad = byDate("broad"), ms = byDate("microsoft");
+  const main = kev.map((p) => ({ ...p, kevLevel: p.level, broadLevel: broad[p.score_date]?.level ?? null,
+    fear: broad[p.score_date]?.volatility != null ? broad[p.score_date].volatility * 100 : null,
+    mag: ms[p.score_date] ? (ms[p.score_date].price_sum / p.price_sum) * 100 : null }));
+
+  drawTiles(main);
+  chart("chart-main", main, 300, [
+    { key: "kevLevel", label: "KEV Blue Chip", color: "var(--s1)" },
+    { key: "broadLevel", label: "Broad Market", color: "var(--s2)" },
+  ], { tick: (v) => v.toFixed(0), value: fmt2, fit: true, ipoTicks: true }, marks);
+  chart("chart-fear", main, 220, [{ key: "fear", label: "fear gauge (EPSS points)", color: "var(--chart)" }],
+    { tick: (v) => v.toFixed(1), value: (v) => `${v.toFixed(2)} pts` }, marks);
+  chart("chart-mag", main, 220, [{ key: "mag", label: "Microsoft share of KEV scores", color: "var(--chart)" }],
+    { tick: (v) => `${v.toFixed(0)}%`, value: (v) => `${v.toFixed(1)}%` }, marks);
+  drawSectors(marks);
+  drawNotes(kev);
+  drawTable(main);
+  setupReport(kev);
+}
+
+// --- Tiles ------------------------------------------------------------------------
+function drawTiles(main) {
+  const last = main[main.length - 1];
+  const prev = main.find((p) => p.score_date === last.prev_date);
+  const tile = (value, label, delta, what, drill) => drillable(el("div", { className: "panel tile" },
+    el("div", { className: "value", textContent: value }), el("div", { className: "label", textContent: label }),
+    delta ? el("div", { className: "delta", textContent: delta }) : null,
+    what ? el("div", { className: "what", textContent: what }) : null,
+    drill ? el("div", { className: "drill-hint", textContent: "Show components ↓" }) : null), drill);
+  const since = prev ? ` since ${fmtDate(prev.score_date, { month: "short", day: "numeric" })}` : "";
+  const ms = OV.indexes.find((i) => i.index_id === "microsoft").constituents;
+  const fear = main.filter((p) => p.fear != null);
+  const recent = fear.slice(-30);
+  const avg = recent.reduce((s, p) => s + p.fear, 0) / (recent.length || 1);
+  document.getElementById("tiles").replaceChildren(
+    tile(fmt2(last.kevLevel), "KEV Blue Chip", prev ? `${signedPct(pctChange(last.kevLevel, prev.kevLevel))}${since}` : null,
+      `Every KEV entry, ${fmt.format(last.constituents)} CVEs.`, "kev"),
+    tile(last.broadLevel != null ? fmt2(last.broadLevel) : "–", "Broad Market",
+      prev && last.broadLevel != null ? `${signedPct(pctChange(last.broadLevel, prev.broadLevel))}${since}` : null,
+      `CVEs at EPSS ≥ ${OV.broad_threshold * 100}% at the last rebalance: ${fmt.format(OV.indexes.find((i) => i.index_id === "broad").constituents)}.`, "broad"),
+    tile(last.fear != null ? last.fear.toFixed(2) : "–", "Fear gauge", recent.length ? `average of the last ${recent.length} points: ${avg.toFixed(2)}` : null,
+      "Spread of score changes, in EPSS points."),
+    tile(`${fmt.format(last.advancers ?? 0)} / ${fmt.format(last.decliners ?? 0)}`, "Advancers / decliners",
+      `${fmt.format(last.unchanged ?? 0)} unchanged`, "KEV CVEs whose score rose / fell since the previous day."),
+    tile(`${Math.round((ms / OV.kev_entries) * 100)}%`, "Magnificent One",
+      last.mag != null ? `${last.mag.toFixed(1)}% of the KEV score sum` : null,
+      `Microsoft: ${fmt.format(ms)} of ${fmt.format(OV.kev_entries)} KEV entries.`, "microsoft"),
+    tile(fmt.format(Math.round(last.price_sum)), "Expected exploitations",
+      prev ? `${signed(Math.round(last.price_sum - prev.price_sum))}${since}` : null,
+      "The KEV scores added up: KEV CVEs expected to be exploited in the next 30 days, if EPSS is right."),
+  );
+}
+
+// --- Sectors: small multiples ---------------------------------------------------------
+function drawSectors(marks) {
+  const box = document.getElementById("sectors");
+  const sectors = OV.indexes.filter((i) => i.index_id.startsWith("sector-"));
+  const other = sectors.find((i) => i.index_id === "sector-other");
+  document.getElementById("sector-note").textContent =
+    `"Other" holds ${fmt.format(other.constituents)} of ${fmt.format(OV.kev_entries)} KEV entries (${Math.round((other.constituents / OV.kev_entries) * 100)}%).`;
+  for (const s of sectors) {
+    const pts = (OV.series[s.index_id] || []).map((p) => ({ ...p, t: toMs(p.score_date) }));
+    if (!pts.length) continue;
+    const last = pts[pts.length - 1], prev = pts.find((p) => p.score_date === last.prev_date);
+    const id = `chart-${s.index_id}`;
+    box.append(drillable(el("div", { className: "panel" },
+      el("h3", { textContent: s.name }),
+      el("div", { className: "meta", textContent: `${fmt.format(s.constituents)} CVEs · ${fmt2(last.level)}` +
+        (prev ? ` · ${signedPct(pctChange(last.level, prev.level))} on the day` : "") }),
+      el("div", { className: "chart", id })), s.index_id));
+    chart(id, pts, 140, [{ key: "level", label: s.name, color: "var(--chart)" }],
+      { tick: (v) => v.toFixed(0), value: fmt2, fit: true, compact: true }, marks);
+  }
+}
+
+function drawNotes(kev) {
+  const notes = [
+    OV.first_daily ? `Points before ${fmtDate(OV.first_daily)} are a week apart: older EPSS history is kept for Mondays only, so the index is weekly there and daily after. A weekly change is naturally bigger than a daily one.` : null,
+    `The halt covers ${fmtDate(OV.halt_days[0])} to ${fmtDate(OV.halt_days[OV.halt_days.length - 1])}; the first day after it is compared with the last day before it.`,
+    "A KEV entry with no EPSS score on its date_added joins on the first day it gets one. A member that later has no score keeps its last score (rare: CVEs that FIRST stops scoring).",
+    "KEV entries removed from the catalog are not tracked: the index uses today's KEV list.",
+    "The index is recomputed from the stored history on every run, so make thin (cutting old days to Mondays) revises past values: a level that was daily becomes weekly, and its value can change. Storing only changed scores (planned) removes thinning and ends this.",
+    "Since the June model change, EPSS re-scores many CVEs around the 24th of each month: expect big moves then (on 2026-09-24 and 2026-10-25 the KEV Blue Chip moved about 2.8% each way). That is the model's schedule, not a data error.",
+    "Computed by make index (scripts/ingest.py --index) over every loaded day, not on page load.",
+  ];
+  document.getElementById("method-notes").replaceChildren(...notes.filter(Boolean).map((t) => el("li", { textContent: t })));
+}
+
+// --- Report -------------------------------------------------------------------------------
+function setupReport(kev) {
+  const sel = document.getElementById("report-day");
+  for (const p of [...kev].reverse()) sel.append(el("option", { value: p.score_date, textContent: p.score_date }));
+  sel.addEventListener("change", () => { showReport(sel.value); if (COMP.index) showComponents(COMP.index); });
+  // /index?day=YYYY-MM-DD opens that day's report (a link to an analyst note, say).
+  const asked = new URLSearchParams(location.search).get("day");
+  const start = kev.some((p) => p.score_date === asked) ? asked : kev[kev.length - 1].score_date;
+  sel.value = start;
+  showReport(start);
+  // /index?components=<index id> opens that index's components (linkable).
+  const comp = new URLSearchParams(location.search).get("components");
+  if (comp && OV.indexes.some((i) => i.index_id === comp)) showComponents(comp, false);
+}
+
+// --- Components: click an index card to see its members on the selected day -------------
+const COMP = { index: null, sort: "contribution", seq: 0 };
+const ALL_KEV_LIMIT = 2000, BROAD_LIMIT = 100;
+
+function drillable(node, indexId) {
+  if (!indexId) return node;
+  node.classList.add("drill");
+  node.dataset.index = indexId;
+  Object.assign(node, { tabIndex: 0, role: "button", title: "Show this index's components" });
+  node.setAttribute("aria-expanded", "false");
+  node.setAttribute("aria-controls", "components");
+  const open = () => (COMP.index === indexId ? closeComponents() : showComponents(indexId));
+  node.addEventListener("click", open);
+  node.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
+  return node;
+}
+
+function syncUrl() {
+  const q = new URLSearchParams(location.search);
+  q.set("day", document.getElementById("report-day").value);
+  if (COMP.index) q.set("components", COMP.index); else q.delete("components");
+  history.replaceState(null, "", `${location.pathname}?${q}`);
+}
+
+function closeComponents() {
+  COMP.index = null;
+  document.getElementById("components").hidden = true;
+  for (const n of document.querySelectorAll(".drill")) n.setAttribute("aria-expanded", "false");
+  syncUrl();
+}
+document.getElementById("comp-close").addEventListener("click", closeComponents);
+for (const b of document.querySelectorAll("#components [data-sort]")) {
+  b.addEventListener("click", () => { COMP.sort = b.dataset.sort; showComponents(COMP.index, false); });
+}
+
+async function showComponents(indexId, scroll = true) {
+  COMP.index = indexId;
+  const seq = ++COMP.seq;
+  const panel = document.getElementById("components"), table = document.getElementById("comp-table");
+  const name = OV.indexes.find((i) => i.index_id === indexId).name;
+  const day = document.getElementById("report-day").value;
+  for (const n of document.querySelectorAll(".drill")) n.setAttribute("aria-expanded", String(n.dataset.index === indexId));
+  for (const b of panel.querySelectorAll("[data-sort]")) b.setAttribute("aria-pressed", String(b.dataset.sort === COMP.sort));
+  panel.hidden = false;
+  document.getElementById("comp-title").textContent = `${name}: components on ${fmtDate(day)}`;
+  document.getElementById("comp-note").textContent = indexId === "broad" ? "Reading about 150,000 scores, a few seconds…" : "Loading…";
+  table.replaceChildren();
+  syncUrl();
+  if (scroll) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  const limit = indexId === "broad" ? BROAD_LIMIT : ALL_KEV_LIMIT;
+  let r;
+  try {
+    r = await getJSON(`/api/index/components?index=${indexId}&day=${day}&sort=${COMP.sort}&limit=${limit}`);
+  } catch (err) {
+    if (seq === COMP.seq) document.getElementById("comp-note").textContent = `Could not load the components (${err.message}).`;
+    return;
+  }
+  if (seq !== COMP.seq) return;  // a newer click won
+  const by = r.sort === "epss" ? "EPSS, highest first" : "size of contribution to the day's move, biggest first";
+  document.getElementById("comp-note").textContent =
+    `${r.members.length < r.constituents ? `Top ${fmt.format(r.members.length)} of ` : "All "}${fmt.format(r.constituents)} members at the close, by ${by}. ` +
+    (r.reason ? `No per-CVE contributions on this day (${r.reason}). `
+      : `Contribution: the change in index points this CVE caused since ${fmtDate(r.prev_date)}; the members' contributions add up to the move.`);
+  for (const b of panel.querySelectorAll("[data-sort]")) b.setAttribute("aria-pressed", String(b.dataset.sort === r.sort));
+  const num = (v, f) => (v == null ? "–" : f(v));
+  table.replaceChildren(el("table", {},
+    el("thead", {}, el("tr", {}, ...["CVE", "Vendor / product", "Sector", "EPSS", "Was", "Contribution", "Joined"]
+      .map((h, i) => el("th", { className: i >= 3 && i <= 5 ? "num" : "", textContent: h })))),
+    el("tbody", {}, ...r.members.map((m) => el("tr", {},
+      el("td", {}, el("a", { href: `/cve/${m.cve_id}`, textContent: m.cve_id }),
+        m.ransomware ? el("span", { className: "badge rw", textContent: "ransomware", title: "KEV: known ransomware campaign use" }) : null),
+      el("td", { textContent: m.in_kev ? `${m.vendor_project} ${m.product}` : "not in KEV" }),
+      el("td", { className: "muted", textContent: m.sector }),
+      el("td", { className: "num", textContent: num(m.epss, (v) => `${pct(v)}%`) }),
+      el("td", { className: "num", textContent: num(m.was, (v) => `${pct(v)}%`) }),
+      el("td", { className: "num", textContent: num(m.contribution, (v) => (v === 0 ? "0" : `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(4)}`)) }),
+      el("td", { textContent: m.joined }))))));
+}
+
+async function showReport(day) {
+  const body = document.getElementById("report-body");
+  try {
+    const r = await getJSON(`/api/index/report?day=${day}`);
+    document.getElementById("report-date").textContent = fmtDate(r.date, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+    document.getElementById("report-headline").textContent = r.headline;
+    body.replaceChildren(el("p", { textContent: r.paragraphs.join(" ") }));
+    showAnalyst(r.analyst);
+  } catch (err) {
+    showAnalyst(null);
+    body.replaceChildren(el("p", { className: "muted", textContent: `Could not load the report (${err.message}).` }));
+  }
+}
+
+// The analyst's note (feature #22): written by scripts/index_report.py on days with a big
+// move or an event, checked in code against the tool results it was written from.
+// The check compares numbers and CVE IDs only, not the prose, and the badge says so.
+const BADGE_TEXT = {
+  checked: "numbers checked",
+  revised: "numbers checked after a rewrite",
+  unverified: "numbers unverified",
+};
+const BADGE_TITLE = {
+  checked: "Every CVE ID and number in the note was found in the tool results. The wording is not checked.",
+  revised: "The first draft had numbers or CVE IDs not in the tool results; the rewrite passed. The wording is not checked.",
+  unverified: "The rewrite still had numbers or CVE IDs not in the tool results; they are marked [unverified].",
+};
+function noteText(text) {
+  // Plain text: drop markdown bold markers, link CVE IDs, highlight [unverified].
+  const parts = text.replace(/\*\*/g, "").split(/(CVE-\d{4}-\d{4,}|\[unverified\])/i);
+  return parts.map((p) =>
+    /^CVE-\d{4}-\d{4,}$/i.test(p) ? el("a", { href: `/cve/${p.toUpperCase()}`, textContent: p })
+    : p === "[unverified]" ? el("span", { className: "unverified-mark", textContent: p })
+    : document.createTextNode(p));
+}
+function showAnalyst(a) {
+  const box = document.getElementById("analyst");
+  if (!a) { box.hidden = true; box.replaceChildren(); return; }
+  const c = a.check || {};
+  const failed = (c.unknown_cves || []).length + (c.mismatched || []).length + (c.unpaired || []).length;
+  const meta = [
+    `Written by ${a.model} with ${a.tools.length} tool call${a.tools.length === 1 ? "" : "s"}; picked for: ${(a.reasons || []).join("; ")}.`,
+    `Check: ${c.numbers_checked} number${c.numbers_checked === 1 ? "" : "s"} and every CVE ID compared with the tool results` +
+      (failed ? `, ${failed} not found there.` : ", all found."),
+    "The wording is not checked: the templated report above is computed, this note is written by a model.",
+  ];
+  box.replaceChildren(
+    el("span", { className: "kicker" }, "Analyst note",
+      el("span", { className: `badge ${a.status}`, title: BADGE_TITLE[a.status] || "", textContent: BADGE_TEXT[a.status] || a.status })),
+    el("p", { className: "note" }, ...noteText(a.text)),
+    el("p", { className: "meta", textContent: meta.join(" ") }));
+  box.hidden = false;
+}
+
+// --- Line chart ------------------------------------------------------------------------
+// Adapted from the /epss page: same hand-drawn SVG, plus a y axis that fits the data
+// (an index near 100 would be a flat line on an axis from 0), split lines, the halt band
+// and IPO ticks.
+const M = { top: 28, right: 64, bottom: 28, left: 48 };
+const GAP_DAYS = 10;  // a longer gap between points is missing data: break the line there
+const IPO_TICK = 3;   // tick IPO days with at least this many new KEV listings
+
+function niceStep(span) {
+  const raw = span / 5, p = 10 ** Math.floor(Math.log10(raw || 1));
+  return [1, 2, 2.5, 5, 10].map((m) => m * p).find((s) => s >= raw) || 10 * p;
+}
+function ticksFor(values, fit) {
+  const hi = Math.max(...values), lo = fit ? Math.min(...values) : 0;
+  const step = niceStep((hi - lo) * 1.1 || 1);
+  const start = Math.floor(lo / step) * step, end = Math.ceil((hi + (hi - lo) * 0.05) / step) * step;
+  const ticks = [];
+  for (let v = start; v <= end + step / 2; v += step) ticks.push(+v.toFixed(10));
+  return ticks;
+}
+
+function chart(id, points, height, lines, f, marks) {
+  const chartEl = document.getElementById(id);
+  let lastWidth = 0;
+  new ResizeObserver(() => {
+    const width = Math.round(chartEl.clientWidth);
+    if (width && width !== lastWidth) { lastWidth = width; drawChart(chartEl, width, height, points, lines, f, marks); }
+  }).observe(chartEl);
+}
+
+function drawChart(chartEl, width, HEIGHT, points, lines, f, marks) {
+  chartEl.replaceChildren();
+  const m = f.compact ? { top: 12, right: 12, bottom: 22, left: 36 } : M;
+  const t0 = points[0].t, t1 = Math.max(points[points.length - 1].t, t0 + 864e5);
+  const values = points.flatMap((p) => lines.map((l) => p[l.key])).filter((v) => v != null);
+  const ticks = ticksFor(values, f.fit);
+  const bottom = ticks[0], top = ticks[ticks.length - 1];
+  const plotW = width - m.left - m.right, plotH = HEIGHT - m.top - m.bottom;
+  const x = (t) => m.left + ((t - t0) / (t1 - t0)) * plotW;
+  const y = (v) => m.top + plotH - ((v - bottom) / (top - bottom)) * plotH;
+
+  const root = svg("svg", { viewBox: `0 0 ${width} ${HEIGHT}`, height: HEIGHT, role: "img", tabindex: "0",
+    "aria-label": `${lines.map((l) => l.label).join(" and ")} per day. Use the arrow keys to read values; the daily numbers table has every value.` });
+
+  // The halt: a shaded band from the first halted day to the day trading resumed.
+  if (marks.halts.length) {
+    const a = toMs(marks.halts[0]), after = points.find((p) => p.t > toMs(marks.halts[marks.halts.length - 1]));
+    const b = after ? after.t : toMs(marks.halts[marks.halts.length - 1]) + 864e5;
+    root.append(svg("rect", { x: x(a), y: m.top, width: Math.max(2, x(b) - x(a)), height: plotH, fill: "var(--muted)", opacity: 0.15 }));
+    if (!f.compact) root.append(svg("text", { x: x(a) - 4, y: m.top + 12, "text-anchor": "end", fill: "var(--muted)", "font-size": 11 }, "halt"));
+  }
+
+  const axis = svg("g", { class: "axis" });
+  const shown = f.compact ? [ticks[0], ticks[ticks.length - 1]] : ticks;
+  for (const v of ticks) axis.append(svg("line", { x1: m.left, x2: m.left + plotW, y1: y(v), y2: y(v), stroke: "var(--grid)", "stroke-width": 1 }));
+  for (const v of shown) axis.append(svg("text", { x: m.left - 8, y: y(v) + 4, "text-anchor": "end" }, f.tick(v)));
+  const start = new Date(t0);
+  const months = [];
+  for (let d = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + (start.getUTCDate() > 1 ? 1 : 0), 1));
+       d.getTime() <= t1; d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1))) months.push(d);
+  const every = Math.max(1, Math.ceil(months.length / Math.max(1, Math.floor(plotW / 60))));
+  months.forEach((d, i) => {
+    if (i % every) return;
+    const label = d.toLocaleDateString(undefined, { timeZone: "UTC", month: "short", ...(i === 0 || d.getUTCMonth() === 0 ? { year: "numeric" } : {}) });
+    axis.append(svg("text", { x: x(d.getTime()), y: HEIGHT - 8, "text-anchor": "middle" }, label));
+  });
+  root.append(axis);
+
+  // Splits: every price moved because the model changed; the divisor absorbed it.
+  const notes = svg("g", { class: "note" });
+  for (const s of marks.splits) {
+    const px = x(toMs(s));
+    notes.append(svg("line", { x1: px, x2: px, y1: f.compact ? m.top : 14, y2: m.top + plotH, stroke: "var(--muted)", "stroke-width": 1, "stroke-dasharray": "4 3" }));
+    if (!f.compact) notes.append(svg("text", { x: px + 4, y: 16 }, "split: new EPSS model"));
+  }
+  // IPO days: a short tick on the bottom edge, no label (the tooltip has the count). Sparingly:
+  // only on the main chart, and only days with at least IPO_TICK listings, or every day would have one.
+  if (f.ipoTicks) {
+    for (const [d, n] of Object.entries(marks.ipos)) {
+      if (n < IPO_TICK) continue;
+      const px = x(toMs(d));
+      notes.append(svg("line", { x1: px, x2: px, y1: m.top + plotH, y2: m.top + plotH - Math.min(10, 3 + n), stroke: "var(--muted)", "stroke-width": 1 }));
+    }
+  }
+  root.append(notes);
+
+  for (const l of lines) {
+    let d = "", prevOk = false;
+    points.forEach((p, i) => {
+      if (p[l.key] == null) { prevOk = false; return; }
+      const gap = i > 0 && (p.t - points[i - 1].t) / 864e5 > GAP_DAYS;
+      d += `${!prevOk || gap ? "M" : "L"}${x(p.t).toFixed(1)},${y(p[l.key]).toFixed(1)}`;
+      prevOk = true;
+    });
+    root.append(svg("path", { d, fill: "none", stroke: l.color, "stroke-width": f.compact ? 1.5 : 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    const last = [...points].reverse().find((p) => p[l.key] != null);
+    if (!last) continue;
+    root.append(svg("circle", { cx: x(last.t), cy: y(last[l.key]), r: f.compact ? 3 : 4, fill: l.color, stroke: "var(--panel)", "stroke-width": 2 }));
+    if (!f.compact) root.append(svg("text", { x: x(last.t) + 8, y: y(last[l.key]) + 4, fill: "var(--text)", "font-size": 11, "font-weight": 600 },
+      lines.length > 1 ? l.label.split(" ")[0] : f.value(last[l.key])));
+  }
+
+  const cross = svg("line", { y1: m.top, y2: m.top + plotH, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden" });
+  const dots = lines.map((l) => svg("circle", { r: 4, fill: l.color, stroke: "var(--panel)", "stroke-width": 2, visibility: "hidden" }));
+  const hit = svg("rect", { x: m.left, y: m.top, width: plotW, height: plotH, fill: "transparent" });
+  root.append(cross, ...dots, hit);
+  const tip = el("div", { className: "tooltip", hidden: true });
+  chartEl.append(root, tip);
+
+  let current = points.length - 1;
+  const show = (i) => {
+    current = i;
+    const p = points[i], px = x(p.t);
+    cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("visibility", "visible");
+    lines.forEach((l, j) => {
+      const v = p[l.key];
+      dots[j].setAttribute("visibility", v == null ? "hidden" : "visible");
+      if (v != null) { dots[j].setAttribute("cx", px); dots[j].setAttribute("cy", y(v)); }
+    });
+    const swatch = (c) => { const s = el("i"); s.style.background = c; return s; };
+    const flags = [p.halted ? "trading halt: level carried" : null, p.split ? "split: new EPSS model, level held" : null,
+      marks.ipos[p.score_date] ? `${marks.ipos[p.score_date]} IPO${marks.ipos[p.score_date] > 1 ? "s" : ""} (new KEV listings)` : null].filter(Boolean);
+    tip.replaceChildren(
+      el("div", { className: "muted", textContent: fmtDate(p.score_date, { weekday: "short", year: "numeric", month: "short", day: "numeric" }) }),
+      ...lines.map((l) => el("div", { className: "row" }, swatch(l.color),
+        el("strong", { textContent: p[l.key] == null ? "–" : f.value(p[l.key]) }), el("span", { className: "muted", textContent: l.label }))),
+      ...flags.map((t) => el("div", { className: "muted", textContent: t })));
+    tip.hidden = false;
+    const left = px + 12 + tip.offsetWidth > width ? px - 12 - tip.offsetWidth : px + 12;
+    tip.style.left = `${left}px`;
+    tip.style.top = `${m.top}px`;
+  };
+  const hide = () => { cross.setAttribute("visibility", "hidden"); dots.forEach((d) => d.setAttribute("visibility", "hidden")); tip.hidden = true; };
+  const nearest = (t) => {
+    let lo = 0, hi = points.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (points[mid].t < t) lo = mid; else hi = mid; }
+    return t - points[lo].t <= points[hi].t - t ? lo : hi;
+  };
+  hit.addEventListener("pointermove", (ev) => {
+    const box = root.getBoundingClientRect();
+    const px = ((ev.clientX - box.left) / box.width) * width;
+    show(nearest(t0 + ((px - m.left) / plotW) * (t1 - t0)));
+  });
+  hit.addEventListener("pointerleave", hide);
+  root.addEventListener("focus", () => show(current));
+  root.addEventListener("blur", hide);
+  root.addEventListener("keydown", (ev) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1, Home: -points.length, End: points.length }[ev.key];
+    if (step === undefined) return;
+    ev.preventDefault();
+    show(Math.max(0, Math.min(points.length - 1, current + step)));
+  });
+}
+
+// Every value the charts show, newest first: the tooltip is never the only way to read one.
+function drawTable(main) {
+  const opt = (v, f) => (v == null ? "–" : f(v));
+  // Where history was thinned, a point's change covers a week, not a day: say so.
+  const span = (p) => (p.prev_date ? Math.round((toMs(p.score_date) - toMs(p.prev_date)) / 864e5) : 0);
+  const cols = [["Date", (p) => p.score_date + (p.halted ? " (halt)" : p.split ? " (split)" : span(p) > 1 ? ` (week to ${p.score_date.slice(5)})` : "")],
+    ["KEV Blue Chip", (p) => fmt2(p.kevLevel)],
+    ["Change", (p) => (p.prev_date && !p.halted ? `${signedPct(pctChange(p.kevLevel, main.find((q) => q.score_date === p.prev_date).kevLevel))}${span(p) > 1 ? " /wk" : ""}` : "–")], ["Broad Market", (p) => opt(p.broadLevel, fmt2)],
+    ["Members", (p) => fmt.format(p.constituents)], ["Adv.", (p) => opt(p.advancers, fmt.format)],
+    ["Dec.", (p) => opt(p.decliners, fmt.format)], ["Unch.", (p) => opt(p.unchanged, fmt.format)],
+    ["Fear gauge", (p) => opt(p.fear, (v) => v.toFixed(2))], ["Microsoft share", (p) => opt(p.mag, (v) => `${v.toFixed(1)}%`)],
+    ["Score sum", (p) => p.price_sum.toFixed(1)], ["Divisor", (p) => p.divisor.toFixed(4)]];
+  document.getElementById("table").replaceChildren(el("table", {},
+    el("thead", {}, el("tr", {}, ...cols.map(([h], i) => el("th", { className: i ? "num" : "", textContent: h })))),
+    el("tbody", {}, ...[...main].reverse().map((p) =>
+      el("tr", {}, ...cols.map(([, v], i) => el("td", { className: i ? "num" : "", textContent: v(p) })))))));
+}
+
+load().catch((err) => { statusEl.textContent = `Could not load the risk index (${err.message}).`; });
+</script>
+</body>
+</html>

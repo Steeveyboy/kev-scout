@@ -3,6 +3,10 @@
 Each function takes an open psycopg connection, like app/tools.py.
 """
 
+from datetime import date
+
+from app.epss_history import cve_history, cve_scored_until, storage
+
 
 def kev_page(conn, q=None, ransomware=False, offset=0, limit=60):
     """KEV entries newest first, with EPSS, for the card grid."""
@@ -134,18 +138,9 @@ def cve_detail(conn, cve_id):
         "SELECT epss, percentile, score_date, model_version FROM epss WHERE cve_id = %s", (cve_id,)
     ).fetchone()
 
-    # epss_history is keyed (score_date, cve_id), so "WHERE cve_id = X" alone would
-    # read the whole table. Instead, look the CVE up once per loaded day: one
-    # primary-key probe each. Thinned days are listed too and simply return no row.
-    history = conn.execute(
-        """
-        SELECT h.score_date, h.epss, h.percentile
-        FROM epss_history_days d
-        JOIN epss_history h ON h.score_date = d.score_date AND h.cve_id = %s
-        ORDER BY h.score_date
-        """,
-        (cve_id,),
-    ).fetchall()
+    history = cve_history(conn, cve_id)
+    # Set when EPSS stopped scoring the CVE: the last history point holds until then.
+    scored_until = cve_scored_until(conn, cve_id) if history else None
 
     if kev is None and epss is None and not history:
         return None
@@ -186,6 +181,7 @@ def cve_detail(conn, cve_id):
             "model_version": epss[3],
         },
         "history": [{"score_date": d.isoformat(), "epss": e, "percentile": p} for d, e, p in history],
+        "history_scored_until": scored_until.isoformat() if scored_until else None,
         "history_span": {
             "start": span[0].isoformat() if span[0] else None,
             "end": span[1].isoformat() if span[1] else None,
@@ -210,7 +206,8 @@ def epss_trends(conn, days=7):
     """EPSS across all CVEs: one row of summary numbers per day (epss_history_stats),
     the days the EPSS model changed, and the latest stored risers and fallers over a
     `days`-day window (epss_movers; days is 1, 7 or 30). movers is None until
-    ingest.py --epss-movers has run for that window."""
+    ingest.py --epss-movers has run for that window. storage: rows the history
+    stores against the CVE-days they represent (app/epss_history.py storage())."""
     stats = conn.execute(
         """
         SELECT score_date, model_version, cves, mean, p50, p90, p99, ge_01, ge_10, ge_50, ge_90
@@ -241,4 +238,179 @@ def epss_trends(conn, days=7):
         for _, _, _, direction, c, w, n, ch, kev in rows:
             movers[direction + "s"].append({"cve_id": c, "was": w, "now": n, "change": ch, "in_kev": kev})
 
-    return {"series": series, "model_changes": changes, "movers": movers}
+    return {"series": series, "model_changes": changes, "movers": movers, "storage": storage(conn)}
+
+
+# --- "What changed" digest -------------------------------------------------------
+# New KEV entries come from kev_seen and ingest_runs, which scripts/ingest.py fills
+# on every normal run. EPSS jumps are the stored 1-day risers (epss_movers).
+#
+# Dates: "today" comes from the caller (the dashboard sends the browser's local
+# date), so due dates, overdue and the EPSS data's age use the reader's calendar,
+# not the database session's current_date (UTC).
+
+DUE_SOON_DAYS = 14
+NEW_KEV_LIMIT = 100
+# The whole feed's mean score moving this much (relative) between the two days of a
+# mover window means the feed shifted (the 2026-11-25 dip), not that CVEs moved.
+FEED_SHIFT = 0.05
+
+NEW_KEV_QUERY = """
+SELECT s.cve_id, k.vendor_project, k.product, k.vulnerability_name, k.date_added, k.due_date,
+       k.ransomware_use, e.epss, e.percentile, s.first_seen, count(*) OVER ()
+FROM kev_seen s
+JOIN kev k USING (cve_id)
+LEFT JOIN epss e USING (cve_id)
+WHERE s.first_run = %(run)s AND NOT s.baseline
+ORDER BY e.epss DESC NULLS LAST, s.cve_id
+LIMIT %(limit)s
+"""
+
+RUN_COLUMNS = """id, started_at, finished_at, kev_count, epss_score_date, new_kev_count, delisted_count,
+                 baseline, delistings_skipped"""
+
+
+def _kev_row(r):
+    return {
+        "cve_id": r[0], "vendor_project": r[1], "product": r[2], "vulnerability_name": r[3],
+        "date_added": r[4].isoformat(), "due_date": r[5].isoformat() if r[5] else None,
+        "ransomware": r[6] == "Known", "epss": r[7], "percentile": r[8],
+    }
+
+
+def _run(r):
+    return r and {
+        "id": r[0], "started_at": r[1].isoformat(), "finished_at": r[2] and r[2].isoformat(),
+        "kev_count": r[3], "epss_score_date": r[4] and r[4].isoformat(),
+        "new_kev_count": r[5], "delisted_count": r[6], "baseline": r[7], "delistings_skipped": r[8],
+    }
+
+
+def digest(conn, today=None):
+    """What changed: new KEV entries, delisted ones, the day's biggest EPSS risers, and
+    KEV due dates in the next DUE_SOON_DAYS days (plus how many are already overdue).
+
+    New and delisted entries are what the latest ingest run that changed anything
+    found (a re-run with the same catalog does not hide it), compared with the run
+    before it. today: the date due dates and the EPSS data's age count from
+    (default: the server's). At most NEW_KEV_LIMIT new entries are listed;
+    new_kev_total has the full count.
+    """
+    today = today or date.today()
+    tracking = conn.execute("SELECT to_regclass('kev_seen') IS NOT NULL").fetchone()[0]
+    last = shown = previous = None
+    if tracking:
+        last = conn.execute(f"SELECT {RUN_COLUMNS} FROM ingest_runs ORDER BY id DESC LIMIT 1").fetchone()
+        shown = conn.execute(
+            f"""
+            SELECT {RUN_COLUMNS} FROM ingest_runs
+            WHERE baseline OR new_kev_count > 0 OR delisted_count > 0
+            ORDER BY id DESC LIMIT 1
+            """
+        ).fetchone() or last
+    if shown:
+        previous = conn.execute(
+            f"SELECT {RUN_COLUMNS} FROM ingest_runs WHERE id < %s ORDER BY id DESC LIMIT 1", (shown[0],)
+        ).fetchone()
+
+    params = {"run": shown and shown[0], "limit": NEW_KEV_LIMIT}
+    rows, delisted = [], []
+    if shown:
+        rows = conn.execute(NEW_KEV_QUERY, params).fetchall()
+        delisted = [
+            {"cve_id": c, "vendor_project": v, "product": p, "vulnerability_name": n, "delisted_at": d.isoformat()}
+            for c, v, p, n, d in conn.execute(
+                """
+                SELECT cve_id, vendor_project, product, vulnerability_name, delisted_at FROM kev_seen
+                WHERE delisted_run = %(run)s
+                ORDER BY cve_id
+                """,
+                params,
+            ).fetchall()
+        ]
+    new_kev = [{**_kev_row(r), "first_seen": r[9].isoformat()} for r in rows]
+
+    due = conn.execute(
+        """
+        SELECT k.cve_id, k.vendor_project, k.product, k.vulnerability_name, k.date_added, k.due_date,
+               k.ransomware_use, e.epss, e.percentile
+        FROM kev k LEFT JOIN epss e USING (cve_id)
+        WHERE k.due_date BETWEEN %(today)s::date AND %(today)s::date + %(days)s
+        ORDER BY k.due_date, k.cve_id
+        """,
+        {"today": today, "days": DUE_SOON_DAYS},
+    ).fetchall()
+    overdue = conn.execute("SELECT count(*) FROM kev WHERE due_date < %s", (today,)).fetchone()[0]
+
+    return {
+        "tracking": last is not None,
+        "run": _run(shown),
+        "previous_run": _run(previous),
+        "last_run": _run(last),
+        "new_kev": new_kev,
+        "new_kev_total": rows[0][10] if rows else 0,
+        "delisted": delisted,
+        "epss_data": epss_freshness(conn, today),
+        "epss_jumps": epss_jumps(conn),
+        "due_soon": {
+            "today": today.isoformat(),
+            "days": DUE_SOON_DAYS,
+            "entries": [_kev_row(r) for r in due],
+            "overdue": overdue,
+        },
+    }
+
+
+# EPSS publishes daily; data more than this many days behind the caller's today is
+# old enough that the panel says so loudly (no newer files fetched and ingested).
+EPSS_STALE_DAYS = 1
+
+
+def epss_freshness(conn, today):
+    """The newest EPSS day loaded and how old it is on `today`. stale: older than
+    EPSS_STALE_DAYS, so make data && make ingest && make movers would bring newer scores."""
+    latest = conn.execute("SELECT max(score_date) FROM epss").fetchone()[0]
+    if latest is None:
+        return {"latest_day": None, "age_days": None, "stale": True}
+    age = (today - latest).days
+    return {"latest_day": latest.isoformat(), "age_days": age, "stale": age > EPSS_STALE_DAYS}
+
+
+def epss_jumps(conn):
+    """The latest stored 1-day risers, with warnings when they may mislead: computed for an
+    older day than the newest EPSS data (stale), across an EPSS model change, or across
+    a day the whole feed shifted. None until ingest.py --epss-movers has run."""
+    rows = conn.execute(MOVERS_QUERY, {"days": 1}).fetchall()
+    if not rows:
+        return None
+    to_day, from_day, same_model = rows[0][0], rows[0][1], rows[0][2]
+    risers = [
+        {"cve_id": c, "was": w, "now": n, "change": ch, "in_kev": kev}
+        for _, _, _, direction, c, w, n, ch, kev in rows if direction == "riser"
+    ]
+
+    warnings = []
+    newest = conn.execute("SELECT max(score_date) FROM epss").fetchone()[0]
+    if newest and to_day < newest:
+        warnings.append(
+            f"These risers were computed for {to_day}; the newest EPSS data is {newest}. "
+            "Run make movers to update them."
+        )
+    if not same_model:
+        warnings.append(
+            "The two days use different EPSS models, so most of these moves come from the model change."
+        )
+    means = dict(conn.execute(
+        "SELECT score_date, mean FROM epss_history_stats WHERE score_date IN (%s, %s)", (from_day, to_day)
+    ).fetchall())
+    was_mean, now_mean = means.get(from_day), means.get(to_day)
+    if was_mean and now_mean and abs(now_mean - was_mean) / was_mean > FEED_SHIFT:
+        warnings.append(
+            f"The mean EPSS score of all CVEs moved {100 * (now_mean - was_mean) / was_mean:+.0f}% between "
+            f"{from_day} and {to_day}: the whole feed shifted, so these moves may say more about the feed than the CVEs."
+        )
+
+    return {
+        "from": from_day.isoformat(), "to": to_day.isoformat(), "same_model": same_model,
+        "risers": risers, "warnings": warnings,
+    }

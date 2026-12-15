@@ -1,6 +1,6 @@
 # Run kev-scout locally (way A in docs/developer-setup.md).
 #   make setup     once: Python deps + data snapshots
-#   make run       Postgres up, then the web app at http://localhost:8080
+#   make run       Postgres up, then the web app at http://localhost:8000 (PORT=8001 for another)
 #   make test      tool tests, with an HTML report of the oracle checks
 #   make verify    run the agent on the eval questions, open the HTML report
 #
@@ -13,7 +13,10 @@
 PG_PASSWORD ?= CHANGEME
 UV := uv run --env-file .env
 
-.PHONY: help setup db data ingest backfill movers thin run test tests verify cloud-db
+# Port for make run. Set it to run several checkouts (worktrees) side by side.
+PORT ?= 8000
+
+.PHONY: help setup db data ingest backfill movers compact index thin run test tests verify cloud-db
 
 help:   ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-8s %s\n", $$1, $$2}'
@@ -46,14 +49,24 @@ backfill: .env db   ## download + load EPSS history (EPSS_HISTORY_DAYS=90 or EPS
 movers: .env db   ## store the top EPSS risers and fallers (1, 7, 30 days) for the latest day; run daily after ingest
 	$(UV) scripts/ingest.py --epss-movers
 
-# KEEP_DAILY: days kept in full; older days are cut to Mondays. DRY_RUN=1 only shows what would go.
-KEEP_DAILY ?= 90
-DRY_RUN ?= 0
-thin: .env db   ## cut EPSS history older than KEEP_DAILY=90 days to Mondays (DRY_RUN=1 to preview)
-	$(UV) scripts/ingest.py --epss-thin --keep-daily $(KEEP_DAILY) $(if $(filter 1,$(DRY_RUN)),--dry-run)
+index: .env db   ## recompute the cyber risk indexes over all loaded days; run daily after ingest
+	$(UV) scripts/ingest.py --index
 
-run: .env db   ## start the web app with auto-reload (http://localhost:8080)
-	$(UV) uvicorn app.main:app --reload
+# Feature #6 option 3: copy the old epss_history table into epss_changes (only changed
+# scores), one day at a time, resumable. DRY_RUN=1 shows what would be copied;
+# VERIFY=1 then rebuilds every day from epss_changes and compares it with epss_history.
+DRY_RUN ?= 0
+VERIFY ?= 0
+compact: .env db   ## move EPSS history to change-only storage (DRY_RUN=1 to preview, VERIFY=1 to check every day)
+	$(UV) scripts/ingest.py --epss-compact $(if $(filter 1,$(DRY_RUN)),--dry-run) $(if $(filter 1,$(VERIFY)),--verify)
+
+thin:   # obsolete: kept so an old habit gets an answer instead of "no rule"
+	@echo "make thin is gone: EPSS history now stores only changed scores (epss_changes, make compact),"
+	@echo "so a full year is a few hundred MB and thinning to Mondays would only lose detail."
+	@echo "See .github/feature-ideas.md #6 and docs/developer-setup.md."
+
+run: .env db   ## start the web app with auto-reload (http://localhost:8000, PORT=N to change)
+	$(UV) uvicorn app.main:app --reload --port $(PORT)
 
 test: .env db   ## run the tests; tool checks drawn in data/reports/tool-tests.html
 	@$(UV) pytest; status=$$?; echo "tool report: data/reports/tool-tests.html"; exit $$status

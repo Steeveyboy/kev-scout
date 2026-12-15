@@ -5,17 +5,19 @@
 
 import json
 import os
+import re
 import urllib.error
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from app import dashboard
-from app.agent import ask, ask_events
+from app import ask_api, dashboard, risk_index
+from app.agent import CHAT_MODEL, ask, ask_events
 from app.tools import CVE_PATTERN
 
 pool = ConnectionPool(os.environ.get("DATABASE_URL", ""), min_size=1, max_size=4, open=False)
@@ -95,6 +97,40 @@ def index():
     return FileResponse(INDEX_HTML)
 
 
+@app.get("/ask/lab", include_in_schema=False)
+def ask_lab_page():
+    """The Ask page was tried out here (docs/ask-experiments.md) before it replaced /."""
+    return RedirectResponse("/", status_code=301)
+
+
+@app.get("/api/ask/meta")
+def ask_meta():
+    """Data freshness, headline numbers, model name and starter questions for the Ask lab page."""
+    with pool.connection(timeout=10) as conn:
+        body = ask_api.meta(conn)
+    body["model"] = CHAT_MODEL
+    return body
+
+
+@app.get("/api/ask/cves")
+def ask_cves(ids: str = Query(..., max_length=2000)):
+    """Short facts and an EPSS sparkline for up to 25 CVEs (comma-separated), for the
+    chips and hover cards on the Ask lab page. Unknown IDs come back with found=false."""
+    wanted = []
+    for raw in ids.split(","):
+        cve_id = raw.strip().upper()
+        if not cve_id:
+            continue
+        if not CVE_PATTERN.match(cve_id):
+            raise HTTPException(400, f"not a CVE ID: {cve_id[:40]!r}, expected CVE-YYYY-NNNN")
+        if cve_id not in wanted:
+            wanted.append(cve_id)
+    if not wanted or len(wanted) > 25:
+        raise HTTPException(400, "give 1 to 25 CVE IDs, comma-separated")
+    with pool.connection(timeout=10) as conn:
+        return ask_api.cve_cards(conn, wanted)
+
+
 @app.get("/dashboard", include_in_schema=False)
 def dashboard_page():
     return FileResponse(STATIC / "dashboard.html")
@@ -119,6 +155,34 @@ def kev_stats():
         return dashboard.stats(conn)
 
 
+def parse_day(value, name):
+    """A YYYY-MM-DD query parameter as a date, or 400. fromisoformat alone also takes
+    "20261201" and week dates; ask for one plain format."""
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError
+        return date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(400, f"{name} must be a date, YYYY-MM-DD")
+
+
+@app.get("/api/digest")
+def digest(today: str | None = None):
+    """What changed: new and delisted KEV entries from the latest ingest run that changed
+    anything, the latest 1-day EPSS risers and how old the EPSS data is, and KEV due dates
+    coming up. `today` (YYYY-MM-DD) is the caller's date, which due dates and the EPSS age
+    count from; by default the server's. The dashboard sends the browser's."""
+    server_today = date.today()
+    today_date = server_today
+    if today is not None:
+        today_date = parse_day(today, "today")
+        # Time zones put a caller at most a day either side of the server.
+        if abs((today_date - server_today).days) > 1:
+            raise HTTPException(400, "today is more than a day away from the server's date")
+    with pool.connection(timeout=10) as conn:
+        return dashboard.digest(conn, today_date)
+
+
 @app.get("/epss", include_in_schema=False)
 def epss_page():
     return FileResponse(STATIC / "epss.html")
@@ -134,6 +198,74 @@ def epss_trends(days: int = 7):
         raise HTTPException(422, "days must be 1, 7 or 30")
     with pool.connection(timeout=10) as conn:
         return dashboard.epss_trends(conn, days)
+
+
+@app.get("/index", include_in_schema=False)
+def index_page():
+    """The cyber risk index page. Not /index.html: that name is the Ask page's file."""
+    return FileResponse(STATIC / "risk-index.html")
+
+
+@app.get("/api/index/overview")
+def index_overview():
+    """Every risk index's daily series, the events (splits, halts, IPOs, rebalances) and sizes.
+    Computed by make index (scripts/ingest.py --index); this only reads the stored rows."""
+    with pool.connection(timeout=10) as conn:
+        return risk_index.overview(conn)
+
+
+@app.get("/api/index/report")
+def index_report(day: date | None = None):
+    """The templated market report for `day` (default: the latest computed day), and
+    the analyst's note beside it when scripts/index_report.py wrote one for that day
+    ("analyst": null otherwise), with its grounding-check result."""
+    with pool.connection(timeout=10) as conn:
+        body = risk_index.report(conn, day)
+        if body is not None:
+            body["analyst"] = risk_index.analyst_note(conn, "kev", body["date"])
+    if body is None:
+        raise HTTPException(404, "no index computed for that day (run make index)")
+    return body
+
+
+@app.get("/api/index/attribution")
+def index_attribution(day: date, index: str = "kev", limit: int = Query(25, ge=1, le=1000)):
+    """Each constituent's contribution to an index's move on `day`: the `limit` biggest,
+    plus `total` (the sum over every member, equal to `move`) and by_sector (also summing
+    to `move`; Broad Market members outside KEV are "Not in KEV"). Well under a second
+    for KEV-based indexes; a few seconds for broad, which reads two days of ~150k scores."""
+    if index not in risk_index.INDEXES:
+        raise HTTPException(422, f"index must be one of: {', '.join(risk_index.INDEXES)}")
+    with pool.connection(timeout=10) as conn:
+        body = risk_index.attribution(conn, index, day, limit=limit)
+    if body is None:
+        raise HTTPException(404, f"{index} has no row for {day} (run make index)")
+    return body
+
+
+@app.get("/api/index/components")
+def index_components(index: str = "kev", day: str | None = None, sort: str = "contribution", limit: str = "50"):
+    """The members of an index at the close of `day` (default: the latest computed day):
+    EPSS, contribution to the day's move, date joined, ransomware flag. sort is
+    contribution or epss; limit 1 to 2000 ("constituents" is the full count). 400 on a bad
+    parameter, 404 if the index has no row for that day. A few seconds for broad."""
+    if index not in risk_index.INDEXES:
+        raise HTTPException(400, f"index must be one of: {', '.join(risk_index.INDEXES)}")
+    if sort not in risk_index.COMPONENT_SORTS:
+        raise HTTPException(400, f"sort must be one of: {', '.join(risk_index.COMPONENT_SORTS)}")
+    if not limit.isdigit() or not 1 <= int(limit) <= 2000:
+        raise HTTPException(400, "limit must be a whole number from 1 to 2000")
+    try:
+        when = date.fromisoformat(day) if day else None
+    except ValueError:
+        raise HTTPException(400, "day must be YYYY-MM-DD")
+    with pool.connection(timeout=10) as conn:
+        if when is None:
+            when = conn.execute("SELECT max(score_date) FROM index_daily WHERE index_id = %s", (index,)).fetchone()[0]
+        body = risk_index.components(conn, index, when, sort, int(limit)) if when else None
+    if body is None:
+        raise HTTPException(404, f"{index} has no row for {day} (run make index)")
+    return body
 
 
 @app.get("/cve/{cve_id}", include_in_schema=False)

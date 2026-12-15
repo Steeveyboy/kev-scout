@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>kev-scout</title>
+<title>kev-scout · Ask (lab)</title>
 <script>
   // Apply a saved theme before the page paints, so it doesn't flash the other one.
   try {
@@ -12,170 +12,386 @@
   } catch {}
 </script>
 <style>
+  /* Same variables, palette and type as dashboard.html, epss.html and cve.html.
+     --ok and --warn are the only additions: the answer check needs them. */
   :root {
     --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
     --border: #e2e2dc; --accent: #b4441f; --code: #f0efe9; --error: #a61b1b;
+    --chart: #b4441f; --ok: #2c7a4b; --warn: #9a6200;
   }
-  /* Dark colors: follow the system unless the toggle chose light, or force them when it chose dark. */
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
       --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
+      --chart: #e0703f; --ok: #6cc28f; --warn: #e0b050;
     }
   }
   :root[data-theme="dark"] {
     --bg: #161614; --panel: #1f1f1c; --text: #ecece6; --muted: #9a9a93;
     --border: #33332f; --accent: #e8794f; --code: #2a2a26; --error: #f07272;
+    --chart: #e0703f; --ok: #6cc28f; --warn: #e0b050;
   }
-  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-  #theme, #dash, #epss {
-    padding: 4px 10px; font-size: .85rem; font-weight: 400; white-space: nowrap; text-decoration: none; border-radius: 8px;
-    color: var(--muted); background: transparent; border: 1px solid var(--border);
-  }
-  #theme:hover, #dash:hover, #epss:hover { color: var(--text); border-color: var(--muted); }
   * { box-sizing: border-box; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
-    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   }
-  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+  main { max-width: 880px; margin: 0 auto; padding: 32px 16px 160px; }
+  a { color: var(--accent); }
+  code, .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
   h1 { font-size: 1.4rem; margin: 0 0 4px; }
-  h1 span { color: var(--accent); }
-  .sub { color: var(--muted); margin: 0 0 24px; }
-  form { display: flex; gap: 8px; }
-  textarea {
-    flex: 1; resize: vertical; min-height: 48px; padding: 12px;
+  h1 > span { color: var(--accent); }
+  h2 { font-size: 1rem; margin: 0 0 12px; }
+  .sub, .muted { color: var(--muted); }
+  .sub { margin: 0 0 4px; }
+  .fine { font-size: .75rem; color: var(--muted); }
+  [hidden] { display: none !important; }
+
+  /* Header and nav, as on the other pages */
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 24px; }
+  .nav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+  .pill {
+    padding: 4px 10px; font: inherit; font-size: .85rem; cursor: pointer; text-decoration: none; white-space: nowrap;
+    color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: 8px;
+  }
+  .pill:hover { color: var(--text); border-color: var(--muted); }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+  .fresh { display: inline-flex; align-items: center; gap: 6px; }
+  .fresh .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .fresh.stale .dot { background: var(--warn); }
+  @media (min-width: 641px) { .nav { flex: none; flex-wrap: nowrap; } }
+  @media (max-width: 640px) { header { flex-direction: column; } .nav { justify-content: flex-start; } }
+
+  /* Start screen */
+  .starters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0 0; }
+  @media (max-width: 640px) { .starters { grid-template-columns: minmax(0, 1fr); } }
+  .starter {
+    display: block; padding: 12px 14px; font: inherit; text-align: left; cursor: pointer;
+    color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  }
+  .starter:hover, .starter:focus-visible { border-color: var(--muted); outline: none; }
+  .starter .kind { display: block; font-size: .75rem; color: var(--muted); }
+  .facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 16px 0 0; font-size: .85rem; color: var(--muted); }
+  .facts strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .recent { margin-top: 24px; }
+  .recent h2 { font-size: .9rem; margin: 0 0 6px; }
+  .recent button {
+    display: block; width: 100%; text-align: left; padding: 4px 0; font: inherit; font-size: .9rem; cursor: pointer;
+    color: var(--accent); background: transparent; border: 0;
+  }
+  .recent button:hover { text-decoration: underline; }
+
+  /* Question box: same shape as the classic Ask page */
+  .composer { display: flex; gap: 8px; }
+  .composer textarea {
+    flex: 1; resize: none; min-height: 48px; max-height: 200px; padding: 12px;
     font: inherit; color: inherit; background: var(--panel);
     border: 1px solid var(--border); border-radius: 8px;
   }
-  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-  button {
-    padding: 0 20px; font: inherit; font-weight: 600; cursor: pointer;
+  .composer textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .send {
+    flex: none; padding: 0 20px; font: inherit; font-weight: 600; cursor: pointer;
     color: #fff; background: var(--accent); border: 0; border-radius: 8px;
   }
-  button:disabled { opacity: .5; cursor: default; }
-  .examples { margin: 10px 0 28px; display: flex; flex-wrap: wrap; gap: 6px; }
-  .examples button {
-    padding: 4px 10px; font-size: .85rem; font-weight: 400;
-    color: var(--muted); background: transparent; border: 1px solid var(--border);
+  .send.stop { color: var(--text); background: transparent; border: 1px solid var(--border); }
+  .hint { font-size: .75rem; color: var(--muted); margin: 6px 0 0; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .hint .link { padding: 0; font: inherit; color: var(--accent); background: none; border: 0; cursor: pointer; text-decoration: underline; }
+  kbd { font: .72rem ui-monospace, Menlo, monospace; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); }
+  #dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; padding: 12px 16px; background: var(--bg); border-top: 1px solid var(--border); }
+  #dock > div { max-width: 848px; margin: 0 auto; }
+
+  /* Thread */
+  #thread { display: flex; flex-direction: column; gap: 32px; }
+  .turn { scroll-margin-top: 16px; }
+  .question { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+  .question div { max-width: 80%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; background: var(--code); }
+
+  /* Show your work */
+  .work { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px; }
+  .work-head {
+    display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px; font: inherit; font-size: .9rem;
+    color: var(--text); background: none; border: 0; cursor: pointer; text-align: left;
   }
-  .examples button:hover { color: var(--text); border-color: var(--muted); }
-  #status { color: var(--muted); font-size: .9rem; min-height: 1.4em; }
-  #status.error { color: var(--error); }
-  #tools:empty { display: none; }
-  #tools { margin: 12px 0; display: flex; flex-direction: column; gap: 6px; }
-  details {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
-    font-size: .9rem;
+  .work-head .label { font-weight: 600; }
+  .work-head .meta { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .work-head .chev { margin-left: auto; color: var(--muted); }
+  .work.open .chev { transform: rotate(90deg); }
+  .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+  .work.done .pulse { background: var(--ok); }
+  .work.failed .pulse { background: var(--error); }
+  .waterfall { display: flex; height: 6px; margin: 0 14px 10px; border-radius: 999px; overflow: hidden; background: var(--code); }
+  .waterfall span { display: block; height: 100%; min-width: 2px; }
+  .waterfall .m { background: var(--muted); }
+  .waterfall .t { background: var(--chart); }
+  .waterfall .live { flex: 1; background: var(--code); }
+  .legend { display: flex; gap: 14px; margin: -4px 14px 10px; font-size: .75rem; color: var(--muted); }
+  .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+  .steps { list-style: none; margin: 0; padding: 0 14px 12px; display: none; }
+  .work.open .steps { display: block; }
+  .step { position: relative; padding: 0 0 12px 30px; font-size: .9rem; }
+  .step::before { content: ""; position: absolute; left: 11px; top: 24px; bottom: 0; width: 1px; background: var(--border); }
+  .step:last-child::before { display: none; }
+  .step .ico {
+    position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center;
+    color: var(--muted); border: 1px solid var(--border); background: var(--panel);
   }
-  summary { padding: 8px 12px; cursor: pointer; }
-  summary code { font-weight: 600; }
-  summary .args { color: var(--muted); }
-  details pre {
-    margin: 0; padding: 12px; max-height: 320px; overflow: auto;
-    background: var(--code); border-top: 1px solid var(--border);
-    font-size: .8rem; border-radius: 0 0 8px 8px;
-  }
-  /* Tool result cards */
-  .digest { margin-left: 8px; color: var(--accent); font-weight: 600; }
+  .step.tool .ico { color: var(--accent); }
+  .step-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 24px; }
+  .step-line .name { font-weight: 600; }
+  .step-line .time { margin-left: auto; color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+  .arg { font: .75rem ui-monospace, Menlo, monospace; padding: 0 6px; border-radius: 4px; background: var(--code); }
+  .arg b { color: var(--muted); font-weight: 400; }
+  .digest { color: var(--accent); font-weight: 600; font-size: .85rem; }
   .digest.bad { color: var(--error); }
-  .result { padding: 12px; border-top: 1px solid var(--border); }
+  .step details { margin-top: 4px; }
+  .step details > summary { cursor: pointer; color: var(--muted); font-size: .8rem; }
+  .result { margin-top: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
   .result p { margin: 0 0 8px; }
-  .result a { color: var(--accent); }
-  .muted { color: var(--muted); }
+  details.raw summary { color: var(--muted); font-size: .8rem; cursor: pointer; margin-top: 6px; }
+  pre { margin: 6px 0 0; padding: 12px; max-height: 300px; overflow: auto; background: var(--code); border-radius: 8px; font-size: .8rem; }
   .tool-error { color: var(--error); }
+
+  /* Answer */
+  .answer { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+  .answer-body { padding: 4px 18px; overflow-wrap: anywhere; }
+  .answer-body h3, .answer-body h4 { margin: 16px 0 6px; }
+  .answer-body hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+  .answer-body blockquote { margin: 10px 0; padding: 2px 12px; border-left: 3px solid var(--border); color: var(--muted); }
+  .answer-body ul ul, .answer-body ol ul { margin: 2px 0; }
+  .error-box { padding: 14px 18px; color: var(--error); }
+  .section { padding: 12px 18px; border-top: 1px solid var(--border); }
+  .section h4 { margin: 0 0 8px; font-size: .9rem; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .section h4 .muted { font-weight: 400; font-size: .8rem; }
+
+  /* CVE IDs: monospace links. The dot in front shows the check result. */
+  a.cve { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .9em; white-space: nowrap; }
+  a.cve.ok::before, a.cve.warn::before, a.cve.bad::before {
+    content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; vertical-align: 1px;
+  }
+  a.cve.ok::before { background: var(--ok); }
+  a.cve.warn::before { background: var(--warn); }
+  a.cve.bad::before { background: var(--error); }
+  a.tech { font-family: ui-monospace, Menlo, monospace; font-size: .9em; }
+  mark.num { background: none; color: inherit; text-decoration: underline wavy var(--error); text-underline-offset: 3px; cursor: help; }
+
+  /* Check */
+  .check { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: .85rem; }
+  .check span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; }
+  .check .ok::before { background: var(--ok); }
+  .check .warn::before { background: var(--warn); }
+  .check .bad::before { background: var(--error); }
+  .check-notes { margin: 6px 0 0; padding-left: 18px; font-size: .85rem; color: var(--muted); }
+
+  /* Charts */
+  .bars { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 6px 10px; align-items: center; font-size: .85rem; }
+  .bars .lbl { white-space: nowrap; }
+  .bars .lbl small { color: var(--muted); margin-left: 6px; }
+  .bars .track { height: 8px; background: var(--code); border-radius: 999px; overflow: hidden; }
+  .bars .fill { height: 100%; background: var(--chart); border-radius: 0 4px 4px 0; }
+  .bars .fill.r { background: var(--error); }
+  .bars .val { font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); }
+  .key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .75rem; color: var(--muted); margin-top: 8px; }
+  .key i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+  .hist { display: flex; align-items: flex-end; justify-content: center; gap: 3px; height: 90px; padding-top: 16px; }
+  .hist div { flex: 1; max-width: 48px; background: var(--chart); border-radius: 2px 2px 0 0; min-height: 2px; position: relative; }
+  .hist div span { position: absolute; left: 0; right: 0; top: -16px; text-align: center; font-size: .7rem; color: var(--muted); }
+  .hist-axis { display: flex; justify-content: space-between; font-size: .72rem; color: var(--muted); margin-top: 4px; }
+  .hist-axis.per { justify-content: center; gap: 3px; }
+  .hist-axis.per span { flex: 1; max-width: 48px; text-align: center; white-space: nowrap; overflow: hidden; }
+
+  /* Cited CVE cards */
+  .evidence { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+  .ev { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; font-size: .85rem; min-width: 0; }
+  .ev-top { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+  .ev .badges { flex-wrap: nowrap; }
+  .ev .prod { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 2px 0 4px; }
+  .ev-num { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+  .ev-num strong { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+  .badges { display: flex; gap: 4px; flex-wrap: wrap; }
   .badge {
     display: inline-block; padding: 0 8px; border-radius: 999px; white-space: nowrap;
-    font-size: .75rem; font-weight: 600; color: var(--muted); border: 1px solid var(--border);
+    font-size: .72rem; font-weight: 600; color: var(--muted); border: 1px solid var(--border);
   }
   .badge.kev { color: var(--accent); border-color: var(--accent); }
   .badge.ransom { color: var(--panel); background: var(--error); border-color: var(--error); }
-  .epss-head { display: flex; gap: 8px; align-items: center; }
-  .epss-value { font-size: 2rem; font-weight: 700; line-height: 1.2; margin: 4px 0; }
-  .bar { height: 8px; margin-bottom: 8px; background: var(--code); border-radius: 999px; overflow: hidden; }
-  .bar > span { display: block; height: 100%; background: var(--accent); }
-  .table-wrap { overflow-x: auto; }  /* the table scrolls on a phone instead of widening the page */
-  .kev-table { width: 100%; min-width: 560px; border-collapse: collapse; font-size: .85rem; }
-  .kev-table th, .kev-table td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
-  .kev-table th { color: var(--muted); font-weight: 600; }
+  .badge.unknown { color: var(--error); border-color: var(--error); }
+  h1 .badge { vertical-align: 3px; font-weight: 600; color: var(--muted); }
+  svg.spark { display: block; overflow: visible; }
+  svg.spark .line { fill: none; stroke: var(--chart); stroke-width: 1.5; }
+  svg.spark .base { stroke: var(--border); }
+  svg.spark .end { fill: var(--chart); }
+  svg.spark .model { stroke: var(--muted); stroke-dasharray: 2 2; }
+
+  /* Actions and follow-ups */
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--border); }
+  .act {
+    display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; font: inherit; font-size: .85rem; cursor: pointer;
+    color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: 8px;
+  }
+  .act:hover { color: var(--text); border-color: var(--muted); }
+  .act svg { width: 14px; height: 14px; }
+  .actions .sources { margin-left: auto; font-size: .75rem; color: var(--muted); }
+  .followups { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .followups button {
+    padding: 4px 10px; font: inherit; font-size: .85rem; cursor: pointer; text-align: left;
+    color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: 8px;
+  }
+  .followups button:hover { color: var(--text); border-color: var(--muted); }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; margin: 8px 0; }
+  table.t { width: 100%; border-collapse: collapse; font-size: .85rem; }
+  table.t th, table.t td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
+  table.t th { color: var(--muted); font-weight: 600; }
+  table.t td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .nowrap { white-space: nowrap; }
   .doc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
   .doc-list p { margin: 2px 0 0; font-size: .85rem; }
-  details.raw { margin-top: 8px; background: transparent; border: 0; }
-  details.raw summary { padding: 4px 0; color: var(--muted); font-size: .8rem; }
-  details.raw pre { border: 1px solid var(--border); border-radius: 8px; }
-  #answer {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
-    padding: 4px 18px;
+  .epss-value { font-size: 1.9rem; font-weight: 700; line-height: 1.1; margin: 4px 0; }
+  .bar { height: 6px; margin-bottom: 8px; background: var(--code); border-radius: 999px; overflow: hidden; }
+  .bar > span { display: block; height: 100%; background: var(--chart); }
+
+  /* Hover card: same look as the chart tooltip on /cve/<id> */
+  #card {
+    position: absolute; z-index: 20; width: 300px; padding: 12px 14px; font-size: .85rem;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.12);
   }
-  #answer:empty { display: none; }
-  #answer a { color: var(--accent); }
-  #answer h3, #answer h4 { margin: 16px 0 6px; }
-  #answer hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
-  #answer blockquote { margin: 10px 0; padding: 2px 12px; border-left: 3px solid var(--border); color: var(--muted); }
-  #answer .table-wrap { margin: 8px 0; }
-  code { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
-  footer { margin-top: 40px; color: var(--muted); font-size: .8rem; }
-  /* Corner links: the GitHub repo (top right) and the powered-by badge (bottom right).
-     The GitHub icon sits in the header nav on narrow screens and moves to the corner once there is room. */
-  .gh { display: inline-flex; padding: 4px; color: var(--muted); border-radius: 8px; }
-  .gh:hover { color: var(--text); }
-  .gh svg { display: block; width: 22px; height: 22px; fill: currentColor; }
-  @media (min-width: 900px) { .gh { position: fixed; top: 16px; right: 16px; } }
-  .powered {
-    position: fixed; right: 16px; bottom: 16px; padding: 4px 10px; font-size: .75rem; text-decoration: none;
-    display: inline-flex; align-items: center; gap: 6px;
-    color: var(--muted); background: var(--panel); border: 1px solid var(--border); border-radius: 999px;
+  #card .id { font: 600 .95rem ui-monospace, Menlo, monospace; }
+  #card .name { font-weight: 600; margin: 6px 0 2px; }
+  #card .big { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  #card .row { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; margin: 8px 0 4px; }
+  #card .foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: .8rem; }
+  #card .warnline { margin-top: 8px; font-size: .8rem; color: var(--warn); }
+
+  /* Shortcut sheet and copy confirmation */
+  #help { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: rgba(0,0,0,.3); }
+  #help > div { width: min(420px, 92vw); padding: 16px 20px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+  #help dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0; font-size: .9rem; }
+  #help dd { margin: 0; color: var(--muted); }
+  #toast {
+    position: fixed; left: 50%; bottom: 100px; transform: translateX(-50%); z-index: 31; padding: 4px 12px; font-size: .85rem;
+    color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; display: none;
   }
-  .powered:hover { color: var(--text); border-color: var(--muted); }
-  .powered strong, .powered svg { color: #e5383b; }  /* CArouter.ai red, same in light and dark */
-  .powered svg { width: 14px; height: 14px; flex: none; }
+  #toast.show { display: block; }
+  .section h4 .csv { margin-left: auto; font-weight: 400; padding: 1px 8px; }
+  /* Print: the thread only, everything expanded. */
+  @media print {
+    header .nav, #dock, .actions, .followups, #card, #toast, .legend, .waterfall { display: none !important; }
+    main { padding: 0; max-width: none; }
+    .steps { display: block !important; }
+    .answer, .work { break-inside: avoid; }
+  }
 </style>
 </head>
 <body>
 <main>
   <header>
     <div>
-      <h1>kev-scout <span>&#9679;</span></h1>
-      <p class="sub">What do I patch first? Answers cite the CVE and ATT&amp;CK IDs they used.</p>
+      <h1>kev-scout <span>&#9679;</span> ask</h1>
+      <p class="sub">What do I patch first? Each answer shows the tool calls behind it, and every CVE it cites is checked against the data.</p>
+      <div class="fine"><span class="fresh" id="fresh" hidden><span class="dot"></span><span id="fresh-text"></span></span></div>
     </div>
-    <div style="display:flex; gap:8px">
-      <a id="epss" href="/epss">EPSS trends</a>
-      <a id="dash" href="/dashboard">Dashboard &rarr;</a>
-      <button id="theme" type="button" aria-label="Toggle dark mode"></button>
-      <a class="gh" href="https://github.com/Steeveyboy/kev-scout" target="_blank" rel="noopener" aria-label="kev-scout on GitHub" title="kev-scout on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
+    <div class="nav">
+      <a class="pill" href="/dashboard">Dashboard</a>
+      <a class="pill" href="/epss">EPSS trends</a>
+      <a class="pill" href="/index">Index</a>
+      <button class="pill" id="theme" type="button" aria-label="Toggle dark mode"></button>
     </div>
   </header>
 
-  <form id="form">
-    <textarea id="question" rows="2" maxlength="2000" required
-      placeholder="e.g. Which Ivanti vulnerabilities were added to KEV in 2026?"></textarea>
-    <button id="submit" type="submit">Ask</button>
-  </form>
-  <div class="examples" id="examples">
-    <button type="button">What is the EPSS score for CVE-2021-44228?</button>
-    <button type="button">Which Microsoft KEVs were added since 2026-09-01?</button>
-    <button type="button">Which ATT&amp;CK techniques relate to dumping credentials?</button>
-  </div>
-
-  <div id="status"></div>
-  <div id="tools"></div>
-  <div id="answer"></div>
-
-  <!-- <footer>Small local model over point-in-time data. Check every claim before acting on it.</footer> -->
+  <section id="hero">
+    <div id="hero-slot"></div>
+    <div class="starters" id="starters"></div>
+    <div class="facts" id="facts"></div>
+    <div class="recent" id="recent" hidden><h2>Recent questions</h2><div id="recent-list"></div></div>
+  </section>
+  <section id="thread" aria-live="polite"></section>
 </main>
-<a class="powered" href="https://carouter.ai" target="_blank" rel="noopener"><svg viewBox="0 0 1024 1024" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M356.27 824.54C318.86 830.2 282.16 835.75 244.11 841.5 245.12 837.65 245.65 835.15 246.42 832.73 252.73 812.93 259.16 793.16 265.4 773.34 270.93 755.8 266.36 740.26 252.91 728.7 225.74 705.35 197.7 683.03 169.98 660.34 123.19 622.06 76.37 583.83 29.58 545.56 28.33 544.54 27.22 543.36 25.4 541.64 27.43 540.26 29 538.94 30.77 538.04 41.75 532.47 52.8 527.04 63.78 521.49 85.33 510.59 88.56 503.54 81.94 480.1 69.9 437.46 57.62 394.88 45.47 352.28 44.14 347.62 42.94 342.92 41.35 336.99 45.32 337.65 48.19 338 51.01 338.62 87.87 346.72 124.74 354.83 161.59 363.01 186.26 368.48 195.48 363.56 203.9 339.53 208.33 326.89 212.12 314.03 216.23 301.27 217.36 297.76 218.61 294.28 220.28 289.37 234.48 304.75 247.64 318.88 260.64 333.15 280.73 355.19 300.66 377.37 320.78 399.38 324.08 402.98 327.8 406.28 331.71 409.22 337.43 413.51 343.92 414.42 350.17 410.63 356.37 406.86 360.35 401.22 359.41 393.59 358.05 382.47 356.45 371.35 354.47 360.33 341.46 288.17 328.32 216.04 315.24 143.9 314.77 141.32 314.41 138.71 313.7 134.21 323.45 138.8 331.59 142.49 339.61 146.43 353.85 153.43 368 160.6 382.22 167.62 385.65 169.31 389.14 170.97 392.78 172.1 406.7 176.41 416.99 172.88 424.17 160.15 438.96 133.96 453.26 107.49 467.63 81.06 480.82 56.79 493.83 32.42 506.94 8.11 508.2 5.78 509.63 3.55 511.74 0 513.77 3.17 515.28 5.24 516.49 7.47 541.98 54.63 567.52 101.76 592.88 148.98 607.35 175.92 618 179.41 645.55 165.72 664.16 156.48 682.8 147.29 701.46 138.13 703.79 136.98 706.28 136.15 710.05 134.62 706.47 154.78 703.15 173.55 699.79 192.32 688.32 256.4 676.82 320.48 665.37 384.57 664.8 387.79 664.26 391.08 664.3 394.34 664.49 409.09 679.19 417.32 691.61 409.43 695.92 406.69 699.73 402.94 703.21 399.14 734.96 364.41 766.58 329.57 798.26 294.78 799.65 293.25 801.28 291.93 803.69 289.68 807.77 302.37 811.41 314.04 815.28 325.64 817.97 333.67 820.53 341.79 823.95 349.52 829.46 361.96 839.09 367.22 852.57 364.42 887.38 357.21 922.08 349.41 956.83 341.88 964.76 340.16 972.71 338.57 982.11 336.62 980.95 341.49 980.21 345.09 979.22 348.63 966.5 393.91 953.64 439.16 941.05 484.48 935.96 502.8 939.52 510.47 956.24 519.16 970.01 526.31 983.84 533.37 998.6 540.96 995.91 543.43 994.06 545.31 992.03 546.98 921.34 604.84 850.66 662.71 779.9 720.49 756.42 739.67 752.05 753.32 761.14 782.2 766.31 798.63 771.81 814.96 777.13 831.35 778.03 834.15 778.78 837.01 780.01 841.26 764.86 839.12 750.88 837.25 736.94 835.15 680.98 826.72 625.02 818.21 569.06 809.75 567.17 809.46 565.26 809.28 563.36 809.07 542.56 806.74 532.57 815.82 532.92 837.01 533.29 859.99 534.13 882.96 534.26 905.94 534.49 945.04 534.32 984.14 534.32 1024 520.27 1024 504.31 1024 487.38 1024 487.38 1019.57 487.3 1015.02 487.39 1010.47 488.52 954.4 489.68 898.33 490.81 842.26 490.88 838.98 490.95 835.69 490.8 832.41 490.09 815.97 480.43 806.9 464.13 808.85 441.6 811.54 419.19 815.2 396.74 818.49 383.48 820.43 370.24 822.45 356.27 824.54zM337.11 512.53C340.79 508.13 344.47 503.72 348.15 499.31 347.71 498.66 347.27 498.02 346.82 497.37 303.95 497.37 261.08 497.37 217.08 497.37 238.97 535.41 260.22 572.34 282.42 610.92 288.12 595.94 292.95 583.26 297.9 570.26 300.35 571.38 301.88 571.91 303.24 572.73 337.77 593.31 372.38 613.77 406.77 634.59 433.2 650.59 455.11 671.16 469.41 699.05 470.07 700.33 471.32 701.31 472.73 702.93 473.85 700.12 474.73 698.15 475.42 696.12 486.31 663.99 503.54 635.73 527.44 611.67 532.06 607.01 533.76 602.13 533.75 595.64 533.58 508.11 533.64 420.58 533.64 333.05 533.64 329.86 533.64 326.66 533.64 322.32 548.38 325.21 562.03 327.88 578.1 331.02 555.34 291.58 533.88 254.38 511.63 215.81 489.44 254.57 468.1 291.83 445.68 330.99 461.75 327.91 475.47 325.29 489.56 322.6 489.56 431.31 489.56 538.6 489.56 648.13 486.42 644.84 484.79 642.83 482.87 641.16 469.28 629.35 456.56 616.24 441.78 606.16 419 590.62 394.81 577.14 371.19 562.83 354.67 552.81 338.11 542.87 320.59 532.3 326.29 525.45 331.31 519.42 337.11 512.53zM606.95 641.14C646.36 617.26 685.77 593.38 726.19 568.9 731.61 583.45 736.37 596.22 741.78 610.73 763.92 571.89 784.94 535.01 806.12 497.86 762.07 497.86 719.23 497.86 674.48 497.86 685.01 510.35 694.05 521.09 703.49 532.29 700.13 534.42 697.88 535.91 695.56 537.3 658.96 559.21 622.2 580.86 585.78 603.08 563.31 616.78 545.05 635.15 530.17 656.85 509.68 686.73 497.33 719.89 492.53 755.6 490.22 772.73 490.54 790.21 489.65 807.85 505.16 807.85 518.96 807.85 534.17 807.85 529.97 740.12 549.16 682.65 606.95 641.14z"/></svg><span>Powered by <strong>CArouter.ai</strong></span></a>
+
+<div id="dock" hidden><div id="dock-slot"></div></div>
+
+<!-- The question box moves between the start screen and the dock. -->
+<div id="composer-wrap">
+  <form class="composer" id="form">
+    <textarea id="question" rows="2" maxlength="2000" required aria-label="Your question"
+      placeholder="e.g. What should I patch first among Fortinet KEVs?"></textarea>
+    <button class="send" id="send" type="submit">Ask</button>
+  </form>
+  <div class="hint"><span><kbd>Enter</kbd> ask · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>Esc</kbd> stop · <button class="link" id="help-btn" type="button">all shortcuts</button></span>
+    <span><span id="hint-right"></span> <button class="link" id="new-chat" type="button" title="Ctrl+K" hidden>New conversation</button></span></div>
+</div>
+
+<div id="card" hidden role="tooltip"></div>
+<div id="help" hidden>
+  <div role="dialog" aria-label="Keyboard shortcuts">
+    <h2>Keyboard shortcuts</h2>
+    <dl>
+      <dt><kbd>/</kbd></dt><dd>Focus the question box</dd>
+      <dt><kbd>Enter</kbd></dt><dd>Ask</dd>
+      <dt><kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>New line</dd>
+      <dt><kbd>&uarr;</kbd></dt><dd>In an empty box: bring back the last question</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Stop the running question, or close this</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>K</kbd></dt><dd>New conversation</dd>
+    </dl>
+  </div>
+</div>
+<div id="toast"></div>
 
 <script>
-const form = document.getElementById("form");
-const questionEl = document.getElementById("question");
-const submitEl = document.getElementById("submit");
-const statusEl = document.getElementById("status");
-const toolsEl = document.getElementById("tools");
-const answerEl = document.getElementById("answer");
+// ============================================================================
+// Helpers. Text from CISA, MITRE and the model is only ever set with textContent
+// (via el), or HTML-escaped first (renderMarkdown), never as raw HTML.
+// ============================================================================
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.flat().filter((c) => c != null && c !== false));
+  return node;
+}
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  node.append(...children);
+  return node;
+}
+const $ = (id) => document.getElementById(id);
+// Round down, so 0.99999 shows as 99.9% and never as a certain 100%.
+const pct = (x) => (Math.floor(x * 1000) / 10).toFixed(1);
+const topShare = (p) => Math.max(0.1, Math.ceil((1 - p) * 1000 - 1e-9) / 10).toFixed(1);
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : word.endsWith("h") ? "es" : "s"}`;
+const secs = (ms) => ms < 1000 ? `${Math.round(ms)} ms` : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + "s";
+const toMs = (s) => { const [y, m, d] = s.split("-").map(Number); return Date.UTC(y, m - 1, d); };
+const fmtDate = (s) => new Date(toMs(s)).toLocaleDateString(undefined, { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" });
+const CVE_RE = /\bCVE-\d{4}-\d{4,}\b/gi;
+const badge = (text, kind = "") => el("span", { className: `badge ${kind}`, textContent: text });
 
-// Dark mode toggle. With no saved choice, the page follows the system setting.
-const themeEl = document.getElementById("theme");
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove("show"), 1600);
+}
+
+// Small line icons, drawn here because no page loads anything from the internet.
+const ICONS = {
+  prioritize: "M4 18h4V10H4zM10 18h4V6h-4zM16 18h4v-5h-4z",
+  filter_kev: "M3 5h18l-7 8v5l-4 2v-7z",
+  epss_score: "M4 16a8 8 0 0 1 16 0M12 16l4-5",
+  search_docs: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM16 16l5 5",
+  model: "M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5z",
+  copy: "M9 9h10v10H9zM5 15V5h10",
+  download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  retry: "M4 12a8 8 0 1 0 2.3-5.7M4 4v5h5",
+};
+const icon = (name, size = 14) => svg("svg", { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+  "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, svg("path", { d: ICONS[name] || ICONS.model }));
+
+// ============================================================================
+// Theme (same storage key and behaviour as the other pages)
+// ============================================================================
+const themeEl = $("theme");
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 const isDark = () => (document.documentElement.dataset.theme ?? (darkQuery.matches ? "dark" : "light")) === "dark";
 const showThemeLabel = () => { themeEl.textContent = isDark() ? "☀ Light" : "☾ Dark"; };
@@ -188,81 +404,194 @@ themeEl.addEventListener("click", () => {
 darkQuery.addEventListener("change", showThemeLabel);
 showThemeLabel();
 
-// Each tool call gets a row; the result fills in when it arrives.
-let toolRows = [];
-let answerText = "";
+// ============================================================================
+// Page state: the composer lives in the hero until the first question, then in the dock.
+// ============================================================================
+const form = $("form");
+const questionEl = $("question");
+const sendEl = $("send");
+const composer = $("composer-wrap");
+$("hero-slot").append(composer);
+let meta = null;
+let running = null;  // { controller, turn } while a question streams
 
-document.getElementById("examples").addEventListener("click", (e) => {
-  if (e.target.tagName !== "BUTTON") return;
-  questionEl.value = e.target.textContent;
-  form.requestSubmit();
-});
-
-questionEl.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
-});
-
-form.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const question = questionEl.value.trim();
-  if (!question) return;
-
-  toolRows = [];
-  answerText = "";
-  toolsEl.replaceChildren();
-  answerEl.replaceChildren();
-  setStatus("Thinking…");
-  submitEl.disabled = true;
-
-  try {
-    await askStream(question);
-  } catch (err) {
-    setStatus(err.message, true);
-  } finally {
-    submitEl.disabled = false;
-  }
-});
-
-// Streams events from /ask/stream. Falls back to /ask if the stream endpoint
-// does not exist yet.
-async function askStream(question) {
-  const body = JSON.stringify({ question });
-  const headers = { "Content-Type": "application/json" };
-
-  const res = await fetch("/ask/stream", { method: "POST", headers, body });
-  if (res.status === 404) return askOnce(question);
-  if (!res.ok) throw new Error(await errorText(res));
-
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = "";
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += value;
-    // Server-sent events are separated by a blank line.
-    let split;
-    while ((split = buffer.indexOf("\n\n")) !== -1) {
-      const raw = buffer.slice(0, split);
-      buffer = buffer.slice(split + 2);
-      handleEvent(parseEvent(raw));
-    }
+function showThread() {
+  if ($("dock").hidden) {
+    $("hero").hidden = true;
+    $("dock").hidden = false;
+    $("dock-slot").append(composer);
+    $("hint-right").textContent = "Each question is answered on its own; earlier turns are not sent to the model.";
+    $("new-chat").hidden = false;
   }
 }
 
-async function askOnce(question) {
-  const res = await fetch("/ask", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question }),
-  });
-  if (!res.ok) throw new Error(await errorText(res));
-  const data = await res.json();
-  for (const call of data.tool_calls) {
-    handleEvent({ event: "tool_call", data: { tool: call.tool, arguments: call.arguments } });
-    handleEvent({ event: "tool_result", data: { tool: call.tool, result: call.result } });
+function newChat() {
+  if (running) running.controller.abort();
+  $("thread").replaceChildren();
+  $("hero").hidden = false;
+  $("dock").hidden = true;
+  $("hero-slot").append(composer);
+  $("hint-right").textContent = "";
+  $("new-chat").hidden = true;
+  history.replaceState(null, "", location.pathname);
+  renderRecent();
+  questionEl.focus();
+}
+$("new-chat").addEventListener("click", newChat);
+
+// Grow the textarea with its text.
+function autosize() {
+  questionEl.style.height = "auto";
+  questionEl.style.height = Math.min(questionEl.scrollHeight, 200) + "px";
+}
+questionEl.addEventListener("input", autosize);
+
+questionEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+  if (e.key === "ArrowUp" && !questionEl.value) {
+    const last = recentQuestions()[0];
+    if (last) { e.preventDefault(); questionEl.value = last; autosize(); }
   }
-  handleEvent({ event: "token", data: { text: data.answer } });
-  handleEvent({ event: "done", data });
+});
+
+document.addEventListener("keydown", (e) => {
+  const typing = /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName);
+  if (e.key === "Escape") {
+    if (!$("help").hidden) { $("help").hidden = true; return; }
+    if (running) { running.controller.abort(); return; }
+    hideCard(true);
+    if (typing) questionEl.blur();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault(); newChat();
+  } else if (!typing && e.key === "/") {
+    e.preventDefault(); questionEl.focus();
+  }
+});
+$("help-btn").addEventListener("click", () => { $("help").hidden = false; });
+$("help").addEventListener("click", (e) => { if (e.target === $("help")) $("help").hidden = true; });
+
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (running) { running.controller.abort(); return; }  // the button is a stop button while running
+  const q = questionEl.value.trim();
+  if (!q) return;
+  questionEl.value = "";
+  autosize();
+  ask(q);
+});
+
+// ============================================================================
+// Freshness badge, starters, facts and recent questions (from /api/ask/meta)
+// ============================================================================
+async function loadMeta() {
+  try {
+    const res = await fetch("/api/ask/meta");
+    if (!res.ok) throw new Error(res.status);
+    meta = await res.json();
+  } catch {
+    renderStarters([
+      { kind: "Prioritize", question: "What should I patch first among Fortinet KEVs?" },
+      { kind: "Look up", question: "What is the EPSS score for CVE-2021-44228?" },
+      { kind: "Filter", question: "Which KEVs used in ransomware campaigns were added in the last 30 days?" },
+      { kind: "Techniques", question: "Which ATT&CK techniques relate to dumping credentials?" },
+    ]);
+    return;
+  }
+  // "Stale" when the newest KEV addition is more than a week old: KEV usually grows every few days.
+  const ageDays = Math.round((Date.now() - toMs(meta.kev.as_of)) / 86400000);
+  const fresh = $("fresh");
+  fresh.hidden = false;
+  fresh.classList.toggle("stale", ageDays > 7);
+  $("fresh-text").replaceChildren(
+    el("span", { textContent: `Data as of ${fmtDate(meta.kev.as_of)}` }),
+    el("span", { className: "long", textContent: ` · ${meta.model}` }));
+  fresh.title = [
+    `KEV: ${meta.kev.total.toLocaleString()} entries, newest added ${meta.kev.as_of} (${ageDays} days ago)`,
+    `EPSS: ${meta.epss.total.toLocaleString()} CVEs scored on ${meta.epss.as_of}, model ${meta.epss.model_version}`,
+    `EPSS history: ${meta.epss.history_days} days from ${meta.epss.history_start}`,
+    `Search index: ${meta.documents.kev} KEV descriptions, ${meta.documents.attack} ATT&CK techniques`,
+    `Chat model: ${meta.model}`,
+  ].join("\n");
+  renderStarters(meta.starters);
+  $("facts").replaceChildren(
+    fact(meta.kev.total, "known-exploited CVEs"),
+    fact(meta.kev.ransomware, "used in ransomware"),
+    fact(meta.kev.last_30_days, "added in 30 days"),
+    fact(meta.epss.total, "CVEs with an EPSS score"),
+    fact(meta.documents.attack, "ATT&CK techniques"));
+}
+const fact = (n, label) => el("span", {}, el("strong", { textContent: n.toLocaleString() }), ` ${label}`);
+
+function renderStarters(list) {
+  $("starters").replaceChildren(...list.map((s) => {
+    const b = el("button", { className: "starter", type: "button" },
+      el("span", { className: "kind", textContent: s.kind }), el("span", { textContent: s.question }));
+    b.addEventListener("click", () => ask(s.question));
+    return b;
+  }));
+}
+
+function recentQuestions() {
+  try { return JSON.parse(localStorage.getItem("askRecent") || "[]"); } catch { return []; }
+}
+function remember(q) {
+  const list = [q, ...recentQuestions().filter((x) => x !== q)].slice(0, 8);
+  try { localStorage.setItem("askRecent", JSON.stringify(list)); } catch {}
+}
+function renderRecent() {
+  const list = recentQuestions();
+  $("recent").hidden = !list.length;
+  $("recent-list").replaceChildren(...list.map((q) => {
+    const b = el("button", { type: "button", textContent: q });
+    b.addEventListener("click", () => ask(q));
+    return b;
+  }));
+}
+
+// ============================================================================
+// Asking: one turn per question. Events from /ask/stream fill the turn as they arrive.
+// ============================================================================
+async function ask(question) {
+  if (running) running.controller.abort();
+  showThread();
+  remember(question);
+  history.replaceState(null, "", `${location.pathname}?q=${encodeURIComponent(question)}`);
+
+  const turn = newTurn(question);
+  const controller = new AbortController();
+  running = { controller, turn };
+  sendEl.classList.add("stop");
+  sendEl.textContent = "Stop";
+
+  try {
+    const res = await fetch("/ask/stream", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question }), signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(await errorText(res));
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      let split;
+      while ((split = buffer.indexOf("\n\n")) !== -1) {
+        const raw = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        onEvent(turn, parseEvent(raw));
+      }
+    }
+    if (!turn.finished) finish(turn, "The stream ended without an answer.");
+  } catch (err) {
+    finish(turn, err.name === "AbortError" ? "Stopped." : err.message);
+  } finally {
+    if (running?.turn === turn) {
+      running = null;
+      sendEl.classList.remove("stop");
+      sendEl.textContent = "Ask";
+    }
+  }
 }
 
 function parseEvent(raw) {
@@ -275,137 +604,6 @@ function parseEvent(raw) {
   return { event, data: JSON.parse(dataLines.join("\n") || "{}") };
 }
 
-function handleEvent({ event, data }) {
-  if (event === "tool_call") {
-    setStatus(`Running ${data.tool}…`);
-    toolRows.push(addToolRow(data.tool, data.arguments));
-  } else if (event === "tool_result") {
-    const row = toolRows.findLast((r) => r.tool === data.tool && !r.done);
-    if (row) {
-      row.body.replaceChildren(renderResult(data.tool, data.result));
-      row.digest.textContent = digest(data.tool, data.result);
-      row.digest.classList.toggle("bad", Boolean(data.result?.error));
-      row.done = true;
-    }
-    setStatus("Thinking…");
-  } else if (event === "token") {
-    answerText += data.text;
-    answerEl.innerHTML = renderMarkdown(answerText);
-    setStatus("Answering…");
-  } else if (event === "done") {
-    setStatus("");
-  } else if (event === "error") {
-    throw new Error(data.message || "something went wrong");
-  }
-}
-
-function addToolRow(tool, args) {
-  const digestEl = el("span", { className: "digest" });
-  const body = el("div", { className: "result" }, el("span", { className: "muted", textContent: "waiting for result…" }));
-  const summary = el("summary", {},
-    el("code", { textContent: tool }),
-    el("span", { className: "args", textContent: " " + JSON.stringify(args) }),
-    digestEl);
-  toolsEl.append(el("details", {}, summary, body));
-  return { tool, body, digest: digestEl, done: false };
-}
-
-// --- Tool result cards ---------------------------------------------------
-// Result text comes from CISA and MITRE data, so it is only ever set with
-// textContent (via el), never innerHTML.
-
-// el("a", { href, textContent }, ...children): createElement plus properties and children.
-function el(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children.filter((c) => c != null));
-  return node;
-}
-
-function badge(text, kind = "") {
-  return el("span", { className: `badge ${kind}`, textContent: text });
-}
-
-// A link for a CVE or ATT&CK ID; anything else stays plain text.
-function idLink(id) {
-  let href = null;
-  if (/^CVE-\d{4}-\d{4,}$/.test(id)) href = `/cve/${id}`;  // kev-scout's CVE page; NVD is linked from there
-  const t = /^(T\d{4})(?:\.(\d{3}))?$/.exec(id);
-  if (t) href = `https://attack.mitre.org/techniques/${t[1]}${t[2] ? "/" + t[2] : ""}/`;
-  return href
-    ? el("a", { href, target: "_blank", rel: "noopener", textContent: id })
-    : el("span", { textContent: id });
-}
-
-// Round down, so 0.99999 shows as 99.9% and never as a certain 100%.
-const pct = (x) => (Math.floor(x * 1000) / 10).toFixed(1);
-
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : word.endsWith("h") ? "es" : "s"}`;
-
-// One-line summary shown next to the tool name, so a collapsed row still says something.
-function digest(tool, r) {
-  if (!r || r.error) return "error";
-  if (tool === "epss_score") return r.found ? `${pct(r.epss)}%${r.in_kev ? " · in KEV" : ""}` : "not found";
-  if (tool === "filter_kev") return plural(r.count ?? 0, "match");
-  if (tool === "search_docs") return plural(r.results?.length ?? 0, "result");
-  return "";
-}
-
-function renderResult(tool, result) {
-  const json = JSON.stringify(result, null, 2);
-  const renderers = { epss_score: renderEpss, filter_kev: renderKev, search_docs: renderDocs };
-  let view = null;
-  if (result?.error) {
-    view = el("p", { className: "tool-error", textContent: result.error });
-  } else if (renderers[tool]) {
-    try { view = renderers[tool](result); } catch { view = null; }  // unexpected shape: show JSON
-  }
-  if (!view) return el("pre", { textContent: json });
-  return el("div", {}, view,
-    el("details", { className: "raw" }, el("summary", { textContent: "raw JSON" }), el("pre", { textContent: json })));
-}
-
-function renderEpss(r) {
-  if (!r.found) return el("p", { className: "muted", textContent: `No EPSS score for ${r.cve_id}.` });
-  const fill = el("span");
-  fill.style.width = `${Math.max(r.epss * 100, 1)}%`;  // keep a sliver visible for tiny scores
-  return el("div", {},
-    el("div", { className: "epss-head" }, idLink(r.cve_id), r.in_kev ? badge("In KEV", "kev") : null),
-    el("div", { className: "epss-value", textContent: `${pct(r.epss)}%` }),
-    el("div", { className: "bar" }, fill),
-    el("p", { className: "muted", textContent:
-      `chance of exploitation in the next 30 days · top ${Math.max(100 - r.percentile * 100, 0.1).toFixed(1)}% of all CVEs · scored ${r.score_date}` }));
-}
-
-function renderKev(r) {
-  if (!r.results.length) return el("p", { className: "muted", textContent: "No matching KEV entries." });
-  const note = r.count > r.results.length
-    ? `${r.count} matches, showing the newest ${r.results.length}`
-    : plural(r.count, "match");
-  const head = el("tr", {}, ...["CVE", "Product", "Name", "Added", ""].map((h) => el("th", { textContent: h })));
-  const rows = r.results.map((k) => el("tr", {},
-    el("td", { className: "nowrap" }, idLink(k.cve_id)),
-    el("td", { textContent: `${k.vendor_project} ${k.product}` }),
-    el("td", { textContent: k.vulnerability_name }),
-    el("td", { className: "nowrap", textContent: k.date_added }),
-    el("td", {}, k.ransomware_use === "Known" ? badge("ransomware", "ransom") : null)));
-  return el("div", {},
-    el("p", { className: "muted", textContent: note }),
-    el("div", { className: "table-wrap" },
-      el("table", { className: "kev-table" }, el("thead", {}, head), el("tbody", {}, ...rows))));
-}
-
-function renderDocs(r) {
-  if (!r.results.length) return el("p", { className: "muted", textContent: "No matching documents." });
-  return el("ul", { className: "doc-list" }, ...r.results.map((d) => el("li", {},
-    el("div", {}, badge(d.source === "kev" ? "KEV" : "ATT&CK"), " ", idLink(d.id), " ", el("strong", { textContent: d.title })),
-    el("p", { className: "muted", textContent: d.snippet }))));
-}
-
-function setStatus(text, isError = false) {
-  statusEl.textContent = text;
-  statusEl.className = isError ? "error" : "";
-}
-
 async function errorText(res) {
   try {
     const body = await res.json();
@@ -415,89 +613,665 @@ async function errorText(res) {
   }
 }
 
-// Minimal markdown: paragraphs, headings, bullet and numbered lists, tables,
-// blockquotes, horizontal rules, **bold**, `code`, plus links for CVE and
-// ATT&CK IDs. Everything is HTML-escaped first, because the answer can echo
-// text from the data sources and must never run as HTML.
-function renderMarkdown(text) {
-  const escape = (s) => s.replace(/[&<>"']/g, (c) => (
-    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
-  ));
-  const inline = (s) => escape(s)
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\b(CVE-\d{4}-\d{4,})\b/g,
-      '<a href="/cve/$1" target="_blank" rel="noopener">$1</a>')
-    .replace(/\b(T\d{4})(?:\.(\d{3}))?\b/g, (m, base, sub) =>
-      `<a href="https://attack.mitre.org/techniques/${base}${sub ? "/" + sub : ""}/" target="_blank" rel="noopener">${m}</a>`);
+// --- A turn -----------------------------------------------------------------
+// Timing comes from when events arrive. The agent sends no event when the model
+// starts or stops thinking, so "model" time is the gap between tool events.
+function newTurn(question) {
+  const t = {
+    question, t0: performance.now(), last: performance.now(), segments: [], calls: [], answer: "", finished: false,
+    root: el("article", { className: "turn" }),
+  };
+  t.workEl = el("div", { className: "work open" });
+  t.headLabel = el("span", { className: "label", textContent: "Thinking" });
+  t.headMeta = el("span", { className: "meta" });
+  const head = el("button", { className: "work-head", type: "button" },
+    el("span", { className: "pulse" }), t.headLabel, t.headMeta, el("span", { className: "chev", textContent: "›" }));
+  head.addEventListener("click", () => t.workEl.classList.toggle("open"));
+  t.waterfall = el("div", { className: "waterfall", title: "Where the time went" });
+  t.steps = el("ol", { className: "steps" });
+  t.workEl.append(head, t.waterfall,
+    el("div", { className: "legend" }, el("span", {}, el("i", { style: "background:var(--muted)" }), "model"),
+      el("span", {}, el("i", { style: "background:var(--chart)" }), "tools")),
+    t.steps);
+  t.answerEl = el("div", { className: "answer", hidden: true });
+  t.root.append(el("div", { className: "question" }, el("div", { textContent: question })), t.workEl, t.answerEl);
+  $("thread").append(t.root);
+  t.root.scrollIntoView({ behavior: "smooth", block: "start" });
+  t.modelStep = addModelStep(t, "Model reads the question and picks a tool");
+  t.timer = setInterval(() => tick(t), 100);
+  return t;
+}
 
-  // Tables: a header row, a |---|---| divider row, then body rows.
+function tick(t) {
+  const now = performance.now();
+  t.headMeta.textContent = `${secs(now - t.t0)} · ${plural(t.calls.length, "tool call")}`;
+  if (t.modelStep) t.modelStep.time.textContent = secs(now - t.last);
+  drawWaterfall(t, now);
+}
+
+function drawWaterfall(t, now) {
+  const total = Math.max(now - t.t0, 1);
+  const parts = t.segments.map((s) => el("span", { className: s.kind, style: `width:${(s.ms / total) * 100}%`,
+    title: `${s.label}: ${secs(s.ms)}` }));
+  if (!t.finished) parts.push(el("span", { className: "live" }));
+  t.waterfall.replaceChildren(...parts);
+}
+
+function addModelStep(t, text) {
+  const time = el("span", { className: "time" });
+  const li = el("li", { className: "step model" },
+    el("span", { className: "ico" }, icon("model")),
+    el("div", { className: "step-line" }, el("span", { className: "muted", textContent: text }), time));
+  t.steps.append(li);
+  return { li, time, text };
+}
+
+function closeModelStep(t, label) {
+  const now = performance.now();
+  const ms = now - t.last;
+  t.segments.push({ kind: "m", ms, label });
+  if (t.modelStep) t.modelStep.time.textContent = secs(ms);
+  t.modelStep = null;
+  t.last = now;
+}
+
+function onEvent(t, { event, data }) {
+  if (event === "tool_call") {
+    // Several tool calls in one model reply arrive back to back: no model time between them.
+    const sameReply = t.calls.length && t.modelStep && performance.now() - t.last < 50;
+    if (sameReply) { t.modelStep.li.remove(); t.modelStep = null; t.last = performance.now(); }
+    else closeModelStep(t, "model");
+    t.headLabel.textContent = `Running ${data.tool}`;
+    const call = addToolStep(t, data.tool, data.arguments);
+    if (sameReply) call.time.before(el("span", { className: "muted", style: "font-size:.75rem", textContent: "same model reply" }));
+    t.calls.push(call);
+  } else if (event === "tool_result") {
+    const call = t.calls.findLast((c) => c.tool === data.tool && !c.done);
+    if (call) {
+      const now = performance.now();
+      call.ms = now - t.last;
+      t.segments.push({ kind: "t", ms: call.ms, label: data.tool });
+      t.last = now;
+      call.result = data.result;
+      call.done = true;
+      call.time.textContent = secs(call.ms);
+      call.digest.textContent = digest(call.tool, data.result);
+      call.digest.classList.toggle("bad", Boolean(data.result?.error));
+      call.body.replaceChildren(renderResult(call.tool, data.result));
+    }
+    t.headLabel.textContent = "Thinking";
+    t.modelStep = addModelStep(t, "Model reads the result and decides what next");
+  } else if (event === "token") {
+    t.answer += data.text;
+  } else if (event === "done") {
+    if (t.modelStep) t.modelStep.text = "Model writes the answer";
+    if (t.modelStep) t.modelStep.li.querySelector(".muted").textContent = "Model writes the answer";
+    closeModelStep(t, "model writes the answer");
+    t.answer = data.answer ?? t.answer;
+    finish(t);
+  } else if (event === "error") {
+    finish(t, data.message || "Something went wrong.");
+  }
+}
+
+function addToolStep(t, tool, args) {
+  const time = el("span", { className: "time", textContent: "…" });
+  const digestEl = el("span", { className: "digest" });
+  const body = el("div", { className: "result" }, el("span", { className: "muted", textContent: "waiting for the result…" }));
+  const argChips = Object.entries(args || {}).map(([k, v]) =>
+    el("span", { className: "arg" }, el("b", { textContent: k + "=" }), typeof v === "string" ? v : JSON.stringify(v)));
+  const li = el("li", { className: "step tool" },
+    el("span", { className: "ico" }, icon(tool)),
+    el("div", { className: "step-line" }, el("span", { className: "name mono", textContent: tool }), ...argChips, digestEl, time),
+    el("details", {}, el("summary", { textContent: "result" }), body));
+  t.steps.append(li);
+  return { tool, arguments: args || {}, result: null, done: false, ms: 0, time, digest: digestEl, body };
+}
+
+// One-line summary next to the tool name.
+function digest(tool, r) {
+  if (!r || r.error) return "error";
+  if (tool === "epss_score") return r.found ? `${pct(r.epss)}%${r.in_kev ? " · in KEV" : ""}` : "not found";
+  if (tool === "filter_kev") return plural(r.count ?? 0, "match");
+  if (tool === "prioritize") return `${plural(r.count ?? 0, "match")}, top ${r.results?.length ?? 0} ranked`;
+  if (tool === "search_docs") return plural(r.results?.length ?? 0, "result");
+  return "";
+}
+
+// --- Finishing a turn: answer, check, charts, evidence, actions, follow-ups --------
+async function finish(t, error = null) {
+  if (t.finished) return;
+  t.finished = true;
+  clearInterval(t.timer);
+  const total = performance.now() - t.t0;
+  t.total = total;
+  if (t.modelStep && error) { t.modelStep.li.remove(); t.modelStep = null; }
+  drawWaterfall(t, performance.now());
+  const toolMs = t.calls.reduce((a, c) => a + c.ms, 0);
+  t.headMeta.textContent = `${secs(total)} · ${plural(t.calls.length, "tool call")}` +
+    (t.calls.length ? ` · tools ${secs(toolMs)}, model ${secs(total - toolMs)}` : "");
+  t.workEl.classList.add(error ? "failed" : "done");
+  t.workEl.classList.remove("open");
+
+  t.answerEl.hidden = false;
+  if (error) {
+    t.headLabel.textContent = error === "Stopped." ? "Stopped" : "Failed";
+    t.answerEl.append(el("div", { className: "error-box", textContent: error }), actions(t, true));
+    return;
+  }
+  t.headLabel.textContent = "Show your work";
+  t.body = el("div", { className: "answer-body" });
+  t.body.innerHTML = renderMarkdown(t.answer.trim() || "(empty answer)", []);
+  t.answerEl.append(t.body);
+
+  // Look up every CVE the answer cites, then check it against the tool results.
+  const cited = [...new Set((t.answer.match(CVE_RE) || []).map((c) => c.toUpperCase()))];
+  const cards = cited.length ? await fetchCards(cited.slice(0, 25)) : {};
+  const check = checkAnswer(t, cited, cards);
+  if (check.marks.length) t.body.innerHTML = renderMarkdown(t.answer.trim(), check.marks);
+  for (const a of t.body.querySelectorAll("a.cve")) a.classList.add(check.status[a.dataset.cve] || "");
+
+  if (cited.length) t.answerEl.append(checkSection(check));
+  const glance = atAGlance(t);
+  if (glance) t.answerEl.append(glance);
+  if (cited.length) t.answerEl.append(evidenceSection(cited, cards));
+  t.answerEl.append(actions(t, false));
+  const ups = followUps(t, cited, cards);
+  if (ups.length) {
+    const box = el("div", { className: "followups" }, ...ups.map((q) => {
+      const b = el("button", { type: "button", textContent: q });
+      b.addEventListener("click", () => ask(q));
+      return b;
+    }));
+    t.root.append(box);
+  }
+}
+
+// --- CVE facts: one batch request per answer, cached for hover cards ----------
+const cardCache = new Map();
+async function fetchCards(ids) {
+  const missing = ids.filter((id) => !cardCache.has(id));
+  if (missing.length) {
+    try {
+      const res = await fetch(`/api/ask/cves?ids=${missing.join(",")}`);
+      if (res.ok) for (const [id, c] of Object.entries(await res.json())) cardCache.set(id, c);
+    } catch {}
+  }
+  return Object.fromEntries(ids.filter((id) => cardCache.has(id)).map((id) => [id, cardCache.get(id)]));
+}
+
+// --- The answer check (client-side preview of feature #21) ---------------------
+// A CVE is "ok" if a tool returned it this turn, "warn" if it exists in the data
+// but no tool returned it (the model brought it from memory), "bad" if the data
+// has never heard of it. A probability on a line that names one CVE (or a line
+// about EPSS under it) is compared with that CVE's EPSS score and percentile;
+// more than half a percentage point off from both is marked.
+const NUM_RE = /(?<![\w.-])(0?\.\d+|1\.0+|\d{1,3}(?:\.\d+)?\s?%)(?![\w.]|th|st|nd|rd)/g;
+function checkAnswer(t, cited, cards) {
+  const seen = new Set();
+  for (const c of t.calls) for (const m of JSON.stringify(c.result ?? {}).match(CVE_RE) || []) seen.add(m.toUpperCase());
+  const status = {};
+  for (const id of cited) status[id] = seen.has(id) ? "ok" : cards[id]?.found ? "warn" : cards[id] ? "bad" : "";
+
+  const marks = [];
+  const wrong = [];
+  let lastCve = null;
+  let checked = 0;
+  t.answer.trim().split("\n").forEach((line, i) => {
+    if (/^\s*#/.test(line)) lastCve = null;
+    const ids = [...new Set((line.match(CVE_RE) || []).map((c) => c.toUpperCase()))];
+    if (ids.length > 1) { lastCve = null; return; }  // can't tell which CVE a number belongs to
+    const cve = ids[0] || (/epss|probab|likel/i.test(line) ? lastCve : null);
+    if (ids[0]) lastCve = ids[0];
+    const card = cve && cards[cve];
+    if (!card || card.epss == null) return;
+    for (const m of line.matchAll(NUM_RE)) {
+      // Skip numbers that are clearly percentiles ("99.9th percentile", "percentile: 0.99").
+      const after = line.slice(m.index + m[0].length, m.index + m[0].length + 14).toLowerCase();
+      const before = line.slice(Math.max(0, m.index - 14), m.index).toLowerCase();
+      const isPercentile = /percentile/.test(after) || /percentile/.test(before);
+      const raw = m[1];
+      const v = raw.trim().endsWith("%") ? parseFloat(raw) / 100 : parseFloat(raw);
+      if (!(v >= 0 && v <= 1)) continue;
+      checked++;
+      const ok = Math.abs(v - card.epss) <= 0.005 || Math.abs(v - card.percentile) <= 0.005 || (isPercentile && Math.abs(v - card.percentile) <= 0.01);
+      if (!ok) {
+        marks.push({ line: i, text: raw, note: `The data says EPSS ${pct(card.epss)}% (percentile ${(card.percentile * 100).toFixed(1)})` });
+        wrong.push({ cve, said: raw.trim(), epss: card.epss });
+      }
+    }
+  });
+  return { status, marks, wrong, checked };
+}
+
+function checkSection(check) {
+  const counts = { ok: 0, warn: 0, bad: 0 };
+  for (const s of Object.values(check.status)) if (s in counts) counts[s]++;
+  const row = el("div", { className: "check" },
+    el("span", { className: "ok", textContent: `${counts.ok} from tool results` }),
+    counts.warn ? el("span", { className: "warn", textContent: `${counts.warn} in the data, but no tool returned ${counts.warn === 1 ? "it" : "them"}` }) : null,
+    counts.bad ? el("span", { className: "bad", textContent: `${counts.bad} not in KEV or EPSS` }) : null,
+    check.checked ? el("span", { className: check.wrong.length ? "bad" : "ok",
+      textContent: check.wrong.length ? `${check.wrong.length} of ${check.checked} numbers differ from the data` : `${check.checked} ${check.checked === 1 ? "number matches" : "numbers match"} the data` }) : null);
+  const notes = check.wrong.length ? el("ul", { className: "check-notes" }, ...check.wrong.map((w) =>
+    el("li", {}, `${w.cve}: answer says ${w.said}, EPSS in the data is ${w.epss} (${pct(w.epss)}%)`))) : null;
+  return el("div", { className: "section" },
+    el("h4", {}, "Check", el("span", { className: "muted", textContent: "every CVE and score in the answer, looked up in the data" })),
+    row, notes);
+}
+
+// --- At a glance: a chart for ranking and list answers ----------------------
+function atAGlance(t) {
+  const last = (tool) => t.calls.findLast((c) => c.tool === tool && c.result && !c.result.error && c.result.results?.length);
+  const pri = last("prioritize");
+  if (pri) {
+    const rows = pri.result.results.slice(0, 10);
+    return el("div", { className: "section" },
+      el("h4", {}, "Patch order", el("span", { className: "muted", textContent: pri.result.ranked_by }), csvButton(pri)),
+      el("div", { className: "bars" }, ...rows.flatMap((r) => {
+        const fill = el("div", { className: `fill ${r.ransomware ? "r" : ""}`, style: `width:${Math.max((r.epss ?? 0) * 100, 1)}%` });
+        return [
+          el("span", { className: "lbl" }, el("span", { className: "muted", textContent: `${r.rank}. ` }), cveLink(r.cve_id),
+            el("small", { textContent: r.product })),
+          el("div", { className: "track", title: `EPSS ${r.epss ?? "none"}` }, fill),
+          el("span", { className: "val", textContent: r.epss == null ? "no EPSS" : `${pct(r.epss)}%` + (r.overdue ? " · overdue" : "") }),
+        ];
+      })),
+      el("div", { className: "key" }, el("span", {}, el("i", { style: "background:var(--error)" }), "used in ransomware"),
+        el("span", {}, el("i", { style: "background:var(--accent)" }), "no known ransomware use"),
+        el("span", { textContent: "bar = EPSS, chance of exploitation in the next 30 days" })));
+  }
+  const kev = last("filter_kev");
+  if (kev && kev.result.results.length >= 3) {
+    // Additions per month across the rows the tool returned.
+    const months = new Map();
+    const keys = kev.result.results.map((r) => r.date_added.slice(0, 7)).sort();
+    let [y, m] = keys[0].split("-").map(Number);
+    const end = keys[keys.length - 1];
+    for (let i = 0; i < 60; i++) {
+      const k = `${y}-${String(m).padStart(2, "0")}`;
+      months.set(k, 0);
+      if (k >= end) break;
+      if (++m > 12) { m = 1; y++; }
+    }
+    for (const k of keys) if (months.has(k)) months.set(k, months.get(k) + 1);
+    const max = Math.max(...months.values());
+    const ransom = kev.result.results.filter((r) => r.ransomware_use === "Known").length;
+    const shown = kev.result.results.length;
+    return el("div", { className: "section" },
+      el("h4", {}, "Added to KEV, by month",
+        el("span", { className: "muted", textContent: `${shown} of ${kev.result.count} matches · ${ransom} used in ransomware` }), csvButton(kev)),
+      el("div", { className: "hist" }, ...[...months].map(([k, n]) => el("div", { style: `height:${(n / max) * 100}%`, title: `${k}: ${n}` },
+        months.size <= 24 && n ? el("span", { textContent: n }) : null))),
+      months.size <= 12
+        ? el("div", { className: "hist-axis per" }, ...[...months.keys()].map((k) => el("span", { textContent: monthLabel(k) })))
+        : el("div", { className: "hist-axis" }, el("span", { textContent: monthLabel([...months.keys()][0]) }), el("span", { textContent: monthLabel(end) })));
+  }
+  return null;
+}
+
+const monthLabel = (k) => new Date(toMs(`${k}-01`)).toLocaleDateString(undefined, { timeZone: "UTC", month: "short", year: "2-digit" });
+
+// The rows a tool returned, as CSV: a patch list to hand to whoever does the patching.
+function csvButton(call) {
+  const b = el("button", { className: "act csv", type: "button", title: "Download the rows this tool returned as CSV" }, icon("download"), "CSV");
+  b.addEventListener("click", () => {
+    const rows = call.result.results;
+    const cols = Object.keys(rows[0]);
+    const cell = (v) => {
+      const s = v == null ? "" : Array.isArray(v) ? v.join(" ") : String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const text = [cols.join(","), ...rows.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\n") + "\n";
+    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: `kev-scout-${call.tool}.csv` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  return b;
+}
+
+// --- Evidence: a card per cited CVE ------------------------------------------
+function evidenceSection(cited, cards) {
+  const list = cited.map((id) => cards[id]).filter(Boolean);
+  const grid = el("div", { className: "evidence" }, ...list.slice(0, 6).map(evCard));
+  const section = el("div", { className: "section" },
+    el("h4", {}, "Cited CVEs", el("span", { className: "muted", textContent: "EPSS over the loaded history, dashed line = EPSS model change · hover a CVE for more" })), grid);
+  if (list.length > 6) {
+    const more = el("button", { className: "act", type: "button", textContent: `Show ${list.length - 6} more`, style: "margin-top:8px" });
+    more.addEventListener("click", () => { grid.append(...list.slice(6).map(evCard)); more.remove(); });
+    section.append(more);
+  }
+  return section;
+}
+
+function evCard(c) {
+  if (!c.found) {
+    return el("div", { className: "ev" }, el("div", { className: "ev-top" }, cveLink(c.cve_id), badge("unknown", "unknown")),
+      el("div", { className: "prod", textContent: "Not in KEV or EPSS. Possibly made up." }));
+  }
+  return el("div", { className: "ev" },
+    el("div", { className: "ev-top" }, cveLink(c.cve_id), kevBadges(c)),
+    el("div", { className: "prod", textContent: c.in_kev ? `${c.vendor_project} · ${c.product}` : "Not in KEV",
+      title: c.vulnerability_name || "" }),
+    el("div", { className: "ev-num" },
+      el("div", {}, el("strong", { textContent: c.epss == null ? "–" : `${pct(c.epss)}%` }), el("div", { className: "muted", textContent: "EPSS" })),
+      sparkline(c.spark, 110, 34)));
+}
+
+function kevBadges(c) {
+  return el("span", { className: "badges" }, c.in_kev ? badge("KEV", "kev") : null, c.ransomware ? badge("ransom", "ransom") : null);
+}
+
+// Sparkline on a fixed 0-100% scale, x by real date (history is weekly after thinning, daily recently).
+function sparkline(points, w, h) {
+  if (!points?.length) return el("span", { className: "muted", textContent: "no history" });
+  const t0 = toMs(points[0][0]), t1 = toMs(points[points.length - 1][0]);
+  const x = (d) => (t1 === t0 ? w : ((toMs(d) - t0) / (t1 - t0)) * w);
+  const y = (v) => h - v * h;
+  const line = points.map(([d, v], i) => `${i ? "L" : "M"}${x(d).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  const [ld, lv] = points[points.length - 1];
+  // Mark EPSS model changes: every score moves that day, so a jump there is the model, not the CVE.
+  const changes = (meta?.epss.model_changes || []).filter((c) => toMs(c.date) > t0 && toMs(c.date) <= t1);
+  return svg("svg", { class: "spark", width: w, height: h, viewBox: `0 0 ${w} ${h}`, "aria-label": `EPSS from ${points[0][0]} to ${ld}` },
+    svg("line", { class: "base", x1: 0, x2: w, y1: h, y2: h }),
+    ...changes.map((c) => svg("line", { class: "model", x1: x(c.date), x2: x(c.date), y1: 0, y2: h },
+      svg("title", {}, `${c.date}: EPSS model changed to ${c.to}`))),
+    svg("path", { class: "line", d: line }),
+    svg("circle", { class: "end", cx: x(ld), cy: y(lv), r: 2.5 }));
+}
+
+function cveLink(id) {
+  return el("a", { className: "cve", href: `/cve/${id}`, target: "_blank", rel: "noopener", textContent: id });
+}
+
+// --- Hover card ------------------------------------------------------------------
+const cardEl = $("card");
+let cardFor = null, showTimer = null, hideTimer = null;
+document.addEventListener("mouseover", (e) => {
+  const a = e.target.closest?.("a.cve");
+  if (a) { clearTimeout(hideTimer); if (a !== cardFor) { clearTimeout(showTimer); showTimer = setTimeout(() => showCard(a), 180); } }
+  else if (e.target.closest?.("#card")) clearTimeout(hideTimer);
+  else if (cardFor) { clearTimeout(showTimer); hideCard(); }
+});
+document.addEventListener("focusin", (e) => { const a = e.target.closest?.("a.cve"); if (a) showCard(a); });
+document.addEventListener("focusout", (e) => { if (e.target.closest?.("a.cve")) hideCard(); });
+window.addEventListener("scroll", () => hideCard(true), { passive: true });
+
+async function showCard(a) {
+  const id = a.textContent.trim().toUpperCase();
+  cardFor = a;
+  const r = a.getBoundingClientRect();
+  const left = Math.min(Math.max(8, r.left + window.scrollX), window.scrollX + document.documentElement.clientWidth - 312);
+  Object.assign(cardEl.style, { left: `${left}px`, top: `${r.bottom + window.scrollY + 6}px` });
+  cardEl.replaceChildren(el("div", { className: "id", textContent: id }), el("div", { className: "muted", textContent: "Loading…" }));
+  cardEl.hidden = false;
+  const c = (await fetchCards([id]))[id];
+  if (cardFor !== a) return;
+  cardEl.replaceChildren(...cardBody(id, c, a.classList).filter(Boolean));
+  // Flip above the link if the card would run off the bottom of the window.
+  if (r.bottom + cardEl.offsetHeight + 12 > window.innerHeight) cardEl.style.top = `${r.top + window.scrollY - cardEl.offsetHeight - 6}px`;
+}
+
+function cardBody(id, c, cls) {
+  if (!c) return [el("div", { className: "id", textContent: id }), el("div", { className: "muted", textContent: "Could not load." })];
+  if (!c.found) return [el("div", { className: "id", textContent: id }), badge("unknown", "unknown"),
+    el("p", { className: "muted", textContent: "Not in KEV and no EPSS score. If the answer cites it, the model probably made it up." })];
+  const warn = cls.contains("warn") ? el("div", { className: "warnline", textContent: "No tool returned this CVE for this question: the model named it from memory." }) : null;
+  return [
+    el("div", { className: "ev-top" }, el("span", { className: "id", textContent: id }), kevBadges(c)),
+    c.in_kev ? el("div", { className: "name", textContent: c.vulnerability_name }) : el("div", { className: "name muted", textContent: "Not in the KEV catalog" }),
+    c.in_kev ? el("div", { className: "muted", textContent: `${c.vendor_project} · ${c.product}` }) : null,
+    el("div", { className: "row" },
+      el("div", {}, el("div", { className: "big", textContent: c.epss == null ? "–" : `${pct(c.epss)}%` }),
+        el("div", { className: "muted", textContent: c.epss == null ? "no EPSS score" : `EPSS · top ${topShare(c.percentile)}% of CVEs` })),
+      sparkline(c.spark, 110, 40)),
+    c.in_kev ? el("div", { className: "muted", textContent: `Added to KEV ${fmtDate(c.date_added)}${c.due_date ? ` · CISA due ${fmtDate(c.due_date)}` : ""}` }) : null,
+    warn,
+    el("div", { className: "foot" },
+      el("a", { href: `/cve/${id}`, target: "_blank", rel: "noopener", textContent: "Open CVE page →" }),
+      askLink(`What is the EPSS score for ${id}, and is it in KEV?`, "Ask about it")),
+  ];
+}
+
+function askLink(q, text) {
+  const a = el("a", { href: `?q=${encodeURIComponent(q)}`, textContent: text });
+  a.addEventListener("click", (e) => { e.preventDefault(); hideCard(true); ask(q); });
+  return a;
+}
+
+function hideCard(now = false) {
+  clearTimeout(hideTimer);
+  const go = () => { cardEl.hidden = true; cardFor = null; };
+  if (now) go(); else hideTimer = setTimeout(go, 220);
+}
+
+// --- Actions: copy, export, link, retry, feedback --------------------------------
+function actions(t, failed) {
+  const btn = (name, text, onClick, title) => {
+    const b = el("button", { className: "act", type: "button", title: title || text }, icon(name), text);
+    b.addEventListener("click", () => onClick(b));
+    return b;
+  };
+  const bar = el("div", { className: "actions" });
+  if (!failed) {
+    bar.append(
+      btn("copy", "Copy", () => copy(t.answer.trim(), "Answer copied"), "Copy the answer as Markdown"),
+      btn("download", "Report", () => download(t), "Download the question, answer, tool calls and data dates as Markdown"),
+      btn("link", "Link", () => copy(`${location.origin}${location.pathname}?q=${encodeURIComponent(t.question)}`, "Link copied"), "Copy a link that asks this again"));
+  }
+  bar.append(btn("retry", "Ask again", () => ask(t.question)));
+  if (!failed) {
+    const tools = [...new Set(t.calls.map((c) => c.tool))].join(", ") || "no tools";
+    bar.append(el("span", { className: "sources", textContent: `${tools}${meta ? ` · data as of ${meta.kev.as_of}` : ""}` }));
+  }
+  return bar;
+}
+
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); }
+  catch { toast("Copy failed: the clipboard needs https or localhost"); }
+}
+
+function download(t) {
+  const lines = [`# ${t.question}`, "", t.answer.trim(), "", "## How this was answered", ""];
+  t.calls.forEach((c, i) => {
+    lines.push(`${i + 1}. \`${c.tool}(${JSON.stringify(c.arguments)})\` → ${digest(c.tool, c.result)} (${secs(c.ms)})`);
+  });
+  if (!t.calls.length) lines.push("No tools were called.");
+  lines.push("", `Total time ${secs(t.total)}.`);
+  if (meta) lines.push(`Data: KEV as of ${meta.kev.as_of}, EPSS scored ${meta.epss.as_of} (${meta.epss.model_version}). Model: ${meta.model}.`);
+  lines.push("", "<details><summary>Raw tool results</summary>", "", "```json", JSON.stringify(t.calls.map((c) => ({ tool: c.tool, arguments: c.arguments, result: c.result })), null, 2), "```", "</details>", "");
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
+  const a = el("a", { href: URL.createObjectURL(blob), download: `kev-scout-${new Date().toISOString().slice(0, 10)}.md` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// --- Follow-up questions: templates over this turn's tool arguments and results -----
+// No model call: the suggestions are built from what the tools returned, so they
+// are instant and always about real vendors and CVEs.
+function followUps(t, cited, cards) {
+  const out = [];
+  const add = (q) => { if (q && q !== t.question && !out.includes(q) && out.length < 3) out.push(q); };
+  const vendorCall = t.calls.find((c) => (c.tool === "prioritize" || c.tool === "filter_kev") && c.arguments.vendor);
+  const vendor = vendorCall && (vendorCall.result?.results?.[0]?.vendor_project || vendorCall.arguments.vendor);
+  const top = cited.map((id) => cards[id]).find((c) => c?.found);
+  const looked = t.calls.filter((c) => c.tool === "epss_score").map((c) => c.result?.cve_id);
+  const docs = t.calls.find((c) => c.tool === "search_docs" && c.result?.results?.length);
+
+  if (vendor) {
+    if (!vendorCall.arguments.ransomware_only) add(`Which ${vendor} KEVs are used in ransomware campaigns?`);
+    if (vendorCall.tool !== "prioritize") add(`What should I patch first among ${vendor} KEVs?`);
+    add(`Which ${vendor} KEVs were added in the last 90 days?`);
+  }
+  if (top && !looked.includes(top.cve_id)) add(`What is the EPSS score for ${top.cve_id}?`);
+  if (top?.in_kev && !vendor) add(`What should I patch first among ${top.vendor_project} KEVs?`);
+  if (docs) {
+    const d = docs.result.results[0];
+    add(d.source === "attack" ? `Which KEV vulnerabilities could lead to ${d.title}?` : `Which ATT&CK techniques relate to ${d.title}?`);
+  }
+  if (top?.in_kev) add(`Which ATT&CK techniques relate to ${top.vulnerability_name.replace(/ Vulnerability$/, "")}?`);
+  add("What should I patch first?");
+  return out;
+}
+
+// ============================================================================
+// Tool result cards (shown inside "Show your work")
+// ============================================================================
+function renderResult(tool, result) {
+  const json = JSON.stringify(result, null, 2);
+  const renderers = { epss_score: renderEpss, filter_kev: renderKev, prioritize: renderPrioritize, search_docs: renderDocs };
+  let view = null;
+  if (result?.error) view = el("p", { className: "tool-error", textContent: result.error });
+  else if (renderers[tool]) { try { view = renderers[tool](result); } catch { view = null; } }
+  if (!view) return el("pre", { textContent: json });
+  return el("div", {}, view, el("details", { className: "raw" }, el("summary", { textContent: "raw JSON" }), el("pre", { textContent: json })));
+}
+
+function renderEpss(r) {
+  if (!r.found) return el("p", { className: "muted", textContent: `No EPSS score for ${r.cve_id}.` });
+  return el("div", {},
+    el("div", { className: "ev-top" }, cveLink(r.cve_id), r.in_kev ? badge("In KEV", "kev") : badge("not in KEV")),
+    el("div", { className: "epss-value", textContent: `${pct(r.epss)}%` }),
+    el("div", { className: "bar" }, el("span", { style: `width:${Math.max(r.epss * 100, 1)}%` })),
+    el("p", { className: "muted", textContent: `chance of exploitation in the next 30 days · top ${topShare(r.percentile)}% of all CVEs · scored ${r.score_date}` }));
+}
+
+function table(head, rows) {
+  return el("div", { className: "table-wrap" }, el("table", { className: "t" },
+    el("thead", {}, el("tr", {}, ...head.map((h) => el("th", { textContent: h })))), el("tbody", {}, ...rows)));
+}
+
+function renderKev(r) {
+  if (!r.results.length) return el("p", { className: "muted", textContent: "No matching KEV entries." });
+  const note = r.count > r.results.length ? `${r.count} matches, showing the newest ${r.results.length}` : plural(r.count, "match");
+  return el("div", {}, el("p", { className: "muted", textContent: note }),
+    table(["CVE", "Product", "Name", "Added", ""], r.results.map((k) => el("tr", {},
+      el("td", { className: "nowrap" }, cveLink(k.cve_id)),
+      el("td", { textContent: `${k.vendor_project} ${k.product}` }),
+      el("td", { textContent: k.vulnerability_name }),
+      el("td", { className: "nowrap", textContent: k.date_added }),
+      el("td", {}, k.ransomware_use === "Known" ? badge("ransomware", "ransom") : null)))));
+}
+
+function renderPrioritize(r) {
+  if (!r.results.length) return el("p", { className: "muted", textContent: "No matching KEV entries." });
+  return el("div", {}, el("p", { className: "muted", textContent: `${plural(r.count, "match")} · ranked by ${r.ranked_by}` }),
+    table(["#", "CVE", "Product", "EPSS", "Due", ""], r.results.map((k) => el("tr", {},
+      el("td", { textContent: k.rank }),
+      el("td", { className: "nowrap" }, cveLink(k.cve_id)),
+      el("td", { textContent: `${k.vendor_project} ${k.product}` }),
+      el("td", { className: "num", textContent: k.epss == null ? "–" : `${pct(k.epss)}%` }),
+      el("td", { className: "nowrap", textContent: (k.due_date || "–") + (k.overdue ? " (overdue)" : "") }),
+      el("td", {}, k.ransomware ? badge("ransomware", "ransom") : null)))));
+}
+
+function renderDocs(r) {
+  if (!r.results.length) return el("p", { className: "muted", textContent: "No matching documents." });
+  return el("ul", { className: "doc-list" }, ...r.results.map((d) => el("li", {},
+    el("div", {}, badge(d.source === "kev" ? "KEV" : "ATT&CK"), " ", idLink(d.id), " ", el("strong", { textContent: d.title }),
+      el("span", { className: "muted", textContent: `  distance ${d.distance}` })),
+    el("p", { className: "muted", textContent: d.snippet }))));
+}
+
+function idLink(id) {
+  if (/^CVE-\d{4}-\d{4,}$/i.test(id)) return cveLink(id.toUpperCase());
+  const t = /^(T\d{4})(?:\.(\d{3}))?$/.exec(id);
+  if (t) return el("a", { className: "tech", href: `https://attack.mitre.org/techniques/${t[1]}${t[2] ? "/" + t[2] : ""}/`, target: "_blank", rel: "noopener", textContent: id });
+  return el("span", { textContent: id });
+}
+
+// ============================================================================
+// Minimal markdown, as on the classic page, plus CVE chips and number marks.
+// Everything is HTML-escaped first: the answer can echo text from the data.
+// marks: [{ line, text, note }] numbers the check flagged, by source line.
+// ============================================================================
+function renderMarkdown(text, marks) {
+  const escape = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const inline = (s, i) => {
+    let h = escape(s);
+    for (const m of marks.filter((m) => m.line === i)) {
+      const at = h.indexOf(m.text);
+      if (at !== -1) h = h.slice(0, at) + `<mark class="num" title="${escape(m.note)}">${m.text}</mark>` + h.slice(at + m.text.length);
+    }
+    return h
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\b(CVE-\d{4}-\d{4,})\b/gi, (m) => `<a class="cve" data-cve="${m.toUpperCase()}" href="/cve/${m.toUpperCase()}" target="_blank" rel="noopener">${m.toUpperCase()}</a>`)
+      .replace(/\b(T\d{4})(?:\.(\d{3}))?\b/g, (m, base, sub) =>
+        `<a class="tech" href="https://attack.mitre.org/techniques/${base}${sub ? "/" + sub : ""}/" target="_blank" rel="noopener">${m}</a>`);
+  };
   const isRow = (l) => /^\s*\|.*\|\s*$/.test(l);
   const isDivider = (l) => l.includes("-") && /^[\s|:-]+$/.test(l);
   const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
-  const table = (head, body) =>
-    `<div class="table-wrap"><table class="kev-table"><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead>` +
-    `<tbody>${body.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 
   const lines = text.split("\n");
-  // Some models put blank lines between table rows, so look past them.
-  const nextNonBlank = (i) => {
-    for (let j = i + 1; j < lines.length; j++) if (lines[j].trim()) return j;
-    return -1;
-  };
-
+  const nextNonBlank = (i) => { for (let j = i + 1; j < lines.length; j++) if (lines[j].trim()) return j; return -1; };
   const html = [];
-  let list = null;  // { tag: "ul" | "ol", items: [] } while inside a list
-  const endList = () => {
-    if (list) { html.push(`<${list.tag}>${list.items.join("")}</${list.tag}>`); list = null; }
-  };
+  let list = null;
+  const endList = () => { if (list) { html.push(`<${list.tag}>${list.items.join("")}</${list.tag}>`); list = null; } };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-
     const divider = nextNonBlank(i);
     if (isRow(line) && divider !== -1 && isDivider(lines[divider])) {
       endList();
+      const head = cells(line).map((c) => `<th>${inline(c, i)}</th>`).join("");
       const body = [];
       i = divider;
       for (let j = divider + 1; j < lines.length; j++) {
         if (!lines[j].trim()) continue;
         if (!isRow(lines[j])) break;
-        body.push(cells(lines[j]));
+        body.push(`<tr>${cells(lines[j]).map((c) => `<td>${inline(c, j)}</td>`).join("")}</tr>`);
         i = j;
       }
-      html.push(table(cells(line), body));
+      html.push(`<div class="table-wrap"><table class="t"><thead><tr>${head}</tr></thead><tbody>${body.join("")}</tbody></table></div>`);
       continue;
     }
-
-    const bullet = line.match(/^\s*[*-]\s+(.*)$/);
-    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    // Bullets: one level of nesting, by indent (the models indent sub-bullets 4 spaces).
+    const bullet = line.match(/^(\s*)[*-]\s+(.*)$/);
+    const numbered = line.match(/^(\s*)\d+[.)]\s+(.*)$/);
     if (bullet || numbered) {
+      const [, indent, content] = bullet || numbered;
       const tag = bullet ? "ul" : "ol";
+      if (indent.length >= 2 && list) {
+        const lastIdx = list.items.length - 1;
+        const prev = list.items[lastIdx];
+        const sub = `<li>${inline(content, i)}</li>`;
+        list.items[lastIdx] = prev.endsWith("</ul></li>")
+          ? prev.slice(0, -"</ul></li>".length) + sub + "</ul></li>"
+          : prev.slice(0, -"</li>".length) + `<ul>${sub}</ul></li>`;
+        continue;
+      }
       if (list && list.tag !== tag) endList();
       if (!list) list = { tag, items: [] };
-      list.items.push(`<li>${inline((bullet || numbered)[1])}</li>`);
+      list.items.push(`<li>${inline(content, i)}</li>`);
       continue;
     }
+    if (!line.trim() && list) {
+      const next = nextNonBlank(i);
+      if (next !== -1 && /^\s*([*-]|\d+[.)])\s+/.test(lines[next])) continue;  // blank line inside a list
+    }
     endList();
-
     const heading = line.match(/^\s*(#{1,6})\s+(.*)$/);
     const quote = line.match(/^\s*>\s?(.*)$/);
-    if (heading) html.push(heading[1].length <= 3 ? `<h3>${inline(heading[2])}</h3>` : `<h4>${inline(heading[2])}</h4>`);
+    if (heading) html.push(heading[1].length <= 3 ? `<h3>${inline(heading[2], i)}</h3>` : `<h4>${inline(heading[2], i)}</h4>`);
     else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) html.push("<hr>");
-    else if (quote) html.push(`<blockquote>${inline(quote[1])}</blockquote>`);
-    else if (line.trim()) html.push(`<p>${inline(line)}</p>`);
+    else if (quote) html.push(`<blockquote>${inline(quote[1], i)}</blockquote>`);
+    else if (line.trim()) html.push(`<p>${inline(line, i)}</p>`);
   }
   endList();
   return html.join("");
 }
 
-// A question can arrive in the URL (/?q=...), e.g. from the dashboard's "Ask kev-scout" links.
+// ============================================================================
+// Start
+// ============================================================================
+loadMeta();
+renderRecent();
 const askedInUrl = new URLSearchParams(location.search).get("q");
-if (askedInUrl) {
-  questionEl.value = askedInUrl.slice(0, 2000);
-  form.requestSubmit();
-}
+if (askedInUrl) ask(askedInUrl.slice(0, 2000));
+else questionEl.focus();
 </script>
 </body>
 </html>
