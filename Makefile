@@ -9,8 +9,8 @@
 #
 #   make cloud-db  tunnel to the GKE database (docs/gke-deploy.md, step 6)
 
-# Must match the password in DATABASE_URL in .env.
-PG_PASSWORD ?= CHANGEME
+# POSTGRES_PASSWORD comes from the environment, or from .env.
+-include .env
 UV := uv run --env-file .env
 
 # Port for make run. Set it to run several checkouts (worktrees) side by side.
@@ -25,7 +25,7 @@ setup: .env data   ## install Python deps and download data snapshots
 	uv sync
 
 db:     ## start the Postgres container (creates it the first time)
-	@docker start pgv >/dev/null 2>&1 || docker run -d --name pgv -e POSTGRES_PASSWORD=$(PG_PASSWORD) -p 5433:5432 pgvector/pgvector:pg17
+	@docker start pgv >/dev/null 2>&1 || docker run -d --name pgv -e POSTGRES_PASSWORD=$(POSTGRES_PASSWORD) -p 5433:5432 pgvector/pgvector:pg17
 	@until docker exec pgv pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done
 	@echo "postgres ready on localhost:5433"
 
