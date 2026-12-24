@@ -3,14 +3,18 @@
     uv run --env-file .env python -m evals.run                  # plain loop, prints a table
     uv run --env-file .env python -m evals.run --langsmith      # same, as a LangSmith experiment
     uv run --env-file .env python -m evals.run --case kev-last-week --repeats 1
+    uv run --env-file .env python -m evals.run --drop epss_score          # ablation: leave a tool out
+    uv run --env-file .env python -m evals.run --drop none                # no tools at all
+    uv run --env-file .env python -m evals.run --models all               # every model in MODELS
     make verify                                                  # plain loop, then open the HTML report
 
 Each run is scored on tool choice (right_tool), the answer (correct, recall,
 precision, top_pick, order), grounding, and time. Results go to
 evals/results/<time>-<model>.json and an .html report beside it.
 
-The model is whatever CHAT_MODEL / LLM_API_ENDPOINT in .env point at, so to
-compare models, change .env and run again. --langsmith needs LANGSMITH_API_KEY
+Without --models the model is whatever CHAT_MODEL / LLM_API_ENDPOINT in .env
+point at. --models runs the hardcoded MODELS below instead (the key still comes
+from LLM_API_KEY). --langsmith needs LANGSMITH_API_KEY
 (and LANGSMITH_TRACING=true to also get the nested trace of each run).
 """
 
@@ -25,7 +29,7 @@ from statistics import mean, median
 
 import psycopg
 
-from app.agent import CHAT_MODEL, ask
+from app.agent import CHAT_MODEL, TOOL_FUNCTIONS, ask
 from evals import report
 from evals.graders import GRADERS, reference
 
@@ -33,6 +37,15 @@ EVALS = Path(__file__).parent
 CASES_FILE = EVALS / "cases.jsonl"
 RESULTS = EVALS / "results"
 LATEST = RESULTS / "latest.txt"  # path of the newest HTML report
+
+# The models to compare with --models. Each must support tool calls. "endpoint"
+# is an OpenAI-compatible base URL; None means LLM_API_ENDPOINT from .env.
+# TODO: replace the placeholders with model IDs from CARouter's catalogue.
+MODELS = [
+    {"name": "REPLACE-small-model", "endpoint": None},
+    {"name": "REPLACE-mid-model", "endpoint": None},
+    {"name": "REPLACE-large-model", "endpoint": None},
+]
 
 
 def load_cases(only=None):
@@ -44,23 +57,26 @@ def load_cases(only=None):
     return cases
 
 
-def run_once(conn, question):
+def run_once(conn, question, model=None, endpoint=None, drop=()):
     """One agent run. A failed call (model API down, bad key) scores as a wrong answer."""
     start = time.monotonic()
     try:
-        outputs = ask(conn, question)
+        outputs = ask(conn, question, drop=drop, model=model, endpoint=endpoint)
     except Exception as e:
         outputs = {"answer": "", "tool_calls": [], "error": f"{type(e).__name__}: {e}"}
     outputs["seconds"] = round(time.monotonic() - start, 1)
     return outputs
 
 
-def run_plain(conn, cases, refs, args):
-    """Run every case args.repeats times, print mean scores, save every run to evals/results/."""
+def run_plain(conn, cases, refs, args, model=None, endpoint=None, drop=()):
+    """Run every case args.repeats times, print mean scores, save every run to evals/results/.
+    model=None means the model from .env."""
+    label = model or CHAT_MODEL
+    condition = "-" + "-".join(drop) if drop else ""  # e.g. "-epss_score"
     runs = []
     for case, ref in zip(cases, refs):
         for i in range(args.repeats):
-            outputs = run_once(conn, case["question"])
+            outputs = run_once(conn, case["question"], model, endpoint, drop)
             scores = {g.__name__: g(outputs, ref) for g in GRADERS}
             runs.append({"case": case["id"], "question": case["question"], "repeat": i,
                          "ref": ref, "outputs": outputs, "scores": scores})
@@ -68,20 +84,20 @@ def run_plain(conn, cases, refs, args):
             note = f"  error: {outputs['error']}" if "error" in outputs else ""
             print(f"{case['id']} #{i + 1}: correct={scores['correct']:.0f} tools={tools} ({outputs['seconds']}s){note}")
 
-    print_table(runs)
+    print_table(runs, label, drop)
 
     RESULTS.mkdir(exist_ok=True)
-    path = RESULTS / f"{datetime.now():%Y%m%d-%H%M%S}-{CHAT_MODEL.replace('/', '_')}.json"
-    path.write_text(json.dumps({"model": CHAT_MODEL, "runs": runs}, indent=2, default=str))
-    html_path = report.write(path.with_suffix(".html"), CHAT_MODEL, runs)
+    path = RESULTS / f"{datetime.now():%Y%m%d-%H%M%S}-{label.replace('/', '_')}{condition}.json"
+    path.write_text(json.dumps({"model": label, "drop": list(drop), "runs": runs}, indent=2, default=str))
+    html_path = report.write(path.with_suffix(".html"), label, runs)
     print(f"\nfull answers and tool calls: {path}")
     print(f"report: {html_path}")
     LATEST.write_text(str(html_path.resolve()))  # for `make verify` to open
 
 
-def print_table(runs):
+def print_table(runs, label, drop=()):
     names = [g.__name__ for g in GRADERS]
-    print(f"\nmodel: {CHAT_MODEL}\n")
+    print(f"\nmodel: {label}   tools dropped: {', '.join(drop) or 'none (all four available)'}\n")
     print(f"{'case':<24}" + "".join(f"{n[:12]:>13}" for n in names) + f"{'median s':>10}")
     for case_id in dict.fromkeys(r["case"] for r in runs):
         case_runs = [r for r in runs if r["case"] == case_id]
@@ -140,7 +156,30 @@ def main():
     parser.add_argument("--repeats", type=int, default=3, help="runs per case (default 3)")
     parser.add_argument("--case", help="run only the case with this id")
     parser.add_argument("--langsmith", action="store_true", help="run as a LangSmith experiment")
+    parser.add_argument("--models", help="comma-separated names from MODELS, or 'all' (default: the model in .env)")
+    parser.add_argument("--drop", default="",
+                        help="tools to leave out, comma-separated (filter_kev, prioritize, epss_score, "
+                             "search_docs), or 'none' for no tools at all")
     args = parser.parse_args()
+
+    drop = tuple(TOOL_FUNCTIONS) if args.drop == "none" else tuple(n for n in args.drop.split(",") if n)
+    for name in drop:
+        if name not in TOOL_FUNCTIONS:
+            raise SystemExit(f"unknown tool {name!r} in --drop; choose from {', '.join(TOOL_FUNCTIONS)} or 'none'")
+
+    if args.models is None:
+        chosen = [{"name": None, "endpoint": None}]  # the model in .env
+    elif args.models == "all":
+        chosen = MODELS
+    else:
+        by_name = {m["name"]: m for m in MODELS}
+        chosen = []
+        for name in args.models.split(","):
+            if name not in by_name:
+                raise SystemExit(f"unknown model {name!r}; MODELS has: {', '.join(by_name)}")
+            chosen.append(by_name[name])
+    if args.langsmith and (args.models or drop):
+        raise SystemExit("--langsmith runs the .env model with all tools; do not combine it with --models or --drop")
 
     dsn = os.environ.get("DATABASE_URL")
     if not dsn:
@@ -152,7 +191,8 @@ def main():
         if args.langsmith:
             run_langsmith(cases, refs, args)
         else:
-            run_plain(conn, cases, refs, args)
+            for m in chosen:
+                run_plain(conn, cases, refs, args, m["name"], m["endpoint"], drop)
 
 
 if __name__ == "__main__":

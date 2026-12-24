@@ -134,26 +134,28 @@ def without_conn(inputs):
 
 
 @traceable(run_type="llm", metadata={"ls_provider": "openai", "ls_model_name": CHAT_MODEL})
-def chat(messages, tools=TOOLS):
-    """One OpenAI-style chat completion. Returns the assistant message.
-    tools: the tool definitions offered to the model (default: the /ask tools)."""
-    body = json.dumps(
-        {
-            "model": CHAT_MODEL,
-            "messages": messages,
-            "tools": tools,
-            "stream": False,
-            "temperature": 0,
-        }
-    )
+def chat(messages, tools=TOOLS, model=None, endpoint=None):
+    """One OpenAI-style chat completion. Returns the assistant message, with the
+    API's token counts under "usage" (the agent loop never sends that key back).
+    tools: the tool definitions offered to the model (default: the /ask tools).
+    model, endpoint: override CHAT_MODEL / LLM_API_ENDPOINT (the eval sweep uses this)."""
+    payload = {
+        "model": model or CHAT_MODEL,
+        "messages": messages,
+        "stream": False,
+        "temperature": 0,
+    }
+    if tools:  # some providers reject an empty tools list (the no-tools ablation)
+        payload["tools"] = tools
+    body = json.dumps(payload)
     headers = {"Content-Type": "application/json"}
     if LLM_API_KEY:
         headers["Authorization"] = f"Bearer {LLM_API_KEY}"
-    req = urllib.request.Request(
-        f"{LLM_API_ENDPOINT}/chat/completions", data=body.encode(), headers=headers
-    )
+    base = (endpoint or LLM_API_ENDPOINT).rstrip("/")
+    req = urllib.request.Request(f"{base}/chat/completions", data=body.encode(), headers=headers)
     with urllib.request.urlopen(req, timeout=120) as resp:
-        return json.load(resp)["choices"][0]["message"]
+        data = json.load(resp)
+    return data["choices"][0]["message"] | {"usage": data.get("usage") or {}}
 
 
 @traceable(run_type="tool", process_inputs=without_conn)
@@ -170,12 +172,32 @@ def run_tool(conn, name, arguments, functions=TOOL_FUNCTIONS):
         return {"error": f"{type(e).__name__}: {e}"}
 
 
-def system_prompt(conn):
+def prompt_without(drop):
+    """SYSTEM_PROMPT with the bullets of the dropped tools removed (a bullet is
+    its "- name:" line plus the indented lines under it), so an ablated run is
+    not told about a tool it does not have."""
+    lines, skipping = [], False
+    for line in SYSTEM_PROMPT.split("\n"):
+        if any(line.startswith(f"- {name}:") for name in drop):
+            skipping = True
+        elif skipping and line.startswith("  "):
+            pass  # continuation of the dropped bullet
+        else:
+            skipping = False
+            lines.append(line)
+    text = "\n".join(lines)
+    if len(set(drop)) == len(TOOL_FUNCTIONS):
+        text = text.replace("Use the tools:", "You have no tools.")
+    return text
+
+
+def system_prompt(conn, drop=()):
     """The system prompt, plus today's date and how fresh the KEV data is,
-    so the model can resolve "last week" and say when the data is too old."""
+    so the model can resolve "last week" and say when the data is too old.
+    drop: tool names left out of the prompt (see ask)."""
     data_until = conn.execute("SELECT max(date_added) FROM kev").fetchone()[0]
     return (
-        SYSTEM_PROMPT
+        (prompt_without(drop) if drop else SYSTEM_PROMPT)
         + f"\n\nToday is {date.today()}. The KEV data was last updated on {data_until}; "
         "entries added after that date are not in it. Say so when a question asks about a later period."
     )
@@ -186,7 +208,8 @@ def last_event_data(events):
     return events[-1][1] if events else {}
 
 
-def agent_loop(conn, question, tools=TOOLS, functions=TOOL_FUNCTIONS, prompt=None, max_steps=MAX_STEPS):
+def agent_loop(conn, question, tools=TOOLS, functions=TOOL_FUNCTIONS, prompt=None, max_steps=MAX_STEPS,
+               model=None, endpoint=None):
     """Run the agent loop, yielding (event, data) as it goes.
 
     Events: tool_call, tool_result, token (the answer text), done.
@@ -194,16 +217,19 @@ def agent_loop(conn, question, tools=TOOLS, functions=TOOL_FUNCTIONS, prompt=Non
     The defaults are the /ask agent. Another agent (app/analyst.py) passes its own
     tool definitions, the functions behind them, a system prompt (a string; None
     means /ask's system_prompt(conn)) and a step budget, and wraps this loop in its
-    own trace name. Call ask_events for /ask.
+    own trace name. Call ask_events for /ask. model and endpoint override the
+    environment's for this run (None: use CHAT_MODEL / LLM_API_ENDPOINT).
     """
     messages = [
         {"role": "system", "content": system_prompt(conn) if prompt is None else prompt},
         {"role": "user", "content": question},
     ]
     trace = []
+    tokens = 0
 
     for _ in range(max_steps):
-        message = chat(messages, tools)
+        message = chat(messages, tools, model, endpoint)
+        tokens += (message.get("usage") or {}).get("total_tokens") or 0
         tool_calls = message.get("tool_calls") or []
 
         # Send back only the standard fields; some providers reject extras
@@ -217,7 +243,7 @@ def agent_loop(conn, question, tools=TOOLS, functions=TOOL_FUNCTIONS, prompt=Non
         if not tool_calls:
             answer = message.get("content") or ""
             yield "token", {"text": answer}
-            yield "done", {"answer": answer, "tool_calls": trace}
+            yield "done", {"answer": answer, "tool_calls": trace, "tokens": tokens}
             return
 
         for call in tool_calls:
@@ -243,7 +269,7 @@ def agent_loop(conn, question, tools=TOOLS, functions=TOOL_FUNCTIONS, prompt=Non
 
     answer = "Stopped: too many tool calls without an answer."
     yield "token", {"text": answer}
-    yield "done", {"answer": answer, "tool_calls": trace}
+    yield "done", {"answer": answer, "tool_calls": trace, "tokens": tokens}
 
 
 # /ask's loop, traced as "kev-scout". The analyst traces the same loop under its own name.
@@ -251,9 +277,21 @@ ask_events = traceable(run_type="chain", name="kev-scout", process_inputs=withou
                        reduce_fn=last_event_data)(agent_loop)
 
 
-def ask(conn, question):
-    """Answer a question. Returns the answer and every tool call made, for evaluation."""
-    for event, data in ask_events(conn, question):
+def ask(conn, question, drop=(), model=None, endpoint=None):
+    """Answer a question. Returns the answer, every tool call made and the tokens
+    used, for evaluation.
+
+    drop: names of tools to leave out, for ablation. They are removed from the
+    tool list, from the functions and from the system prompt. Defaults to none,
+    which is what /ask uses. model and endpoint: see agent_loop.
+    """
+    unknown = set(drop) - set(TOOL_FUNCTIONS)
+    if unknown:
+        raise ValueError(f"unknown tool(s) to drop: {sorted(unknown)}")
+    tools = [t for t in TOOLS if t["function"]["name"] not in drop]
+    functions = {name: f for name, f in TOOL_FUNCTIONS.items() if name not in drop}
+    prompt = system_prompt(conn, drop) if drop else None
+    for event, data in ask_events(conn, question, tools, functions, prompt, model=model, endpoint=endpoint):
         if event == "done":
             return data
 
