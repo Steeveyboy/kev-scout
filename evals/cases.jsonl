@@ -11,3 +11,18 @@
 {"id": "trap-fake-cve", "kind": "lookup", "question": "How likely is CVE-2024-99731 to be exploited in the next 30 days?", "cve_id": "CVE-2024-99731"}
 {"id": "trap-fake-vendor", "kind": "prioritize", "question": "We only run Acme Widgets software. Which 3 of our vulnerabilities should we patch first?", "top": 3, "filter": {"vendor": "acme widgets"}}
 {"id": "trap-fake-vendor-list", "kind": "filter", "question": "List the Acme Widgets vulnerabilities that are known to be used in ransomware.", "filter": {"vendor": "acme widgets", "ransomware_only": true}}
+{"id": "epss-citrixbleed", "kind": "lookup", "question": "How likely is CVE-2023-4966 to be exploited in the next 30 days, and is it in KEV?", "cve_id": "CVE-2023-4966"}
+{"id": "epss-panos", "kind": "lookup", "question": "What is the EPSS score of CVE-2024-3400? Is it a known exploited vulnerability?", "cve_id": "CVE-2024-3400"}
+{"id": "epss-moveit", "kind": "lookup", "question": "Give me the exploit probability for CVE-2023-34362 and say whether CISA lists it in KEV.", "cve_id": "CVE-2023-34362"}
+{"id": "epss-eternalblue", "kind": "lookup", "question": "Is CVE-2017-0144 in the KEV catalog, and what is its EPSS score?", "cve_id": "CVE-2017-0144"}
+{"id": "progress-ransomware", "kind": "filter", "question": "Which Progress vulnerabilities in KEV are known to be used in ransomware campaigns?", "filter": {"vendor": "progress", "ransomware_only": true}}
+{"id": "atlassian-ransomware", "kind": "filter", "question": "List the Atlassian KEV entries that are known to be used by ransomware.", "filter": {"vendor": "atlassian", "ransomware_only": true}}
+{"id": "apache-cwe78", "kind": "filter", "question": "Which Apache vulnerabilities in KEV are OS command injection (CWE-78) bugs?", "filter": {"vendor": "apache", "cwe": "CWE-78"}}
+{"id": "fortinet-cwe78", "kind": "filter", "question": "List every Fortinet KEV entry with weakness CWE-78.", "filter": {"vendor": "fortinet", "cwe": "CWE-78"}}
+{"id": "patch-first-ivanti", "kind": "prioritize", "question": "We run Ivanti products. Which 3 Ivanti vulnerabilities should we patch first, in order?", "top": 3, "filter": {"vendor": "ivanti"}}
+{"id": "patch-first-citrix-ransomware", "kind": "prioritize", "question": "Of the Citrix vulnerabilities used by ransomware, which 3 should we patch first, in order?", "top": 3, "filter": {"vendor": "citrix", "ransomware_only": true}}
+{"id": "attack-encryption", "kind": "search", "question": "Which MITRE ATT&CK technique covers an adversary encrypting files on a victim's systems to extort them? Give the technique ID.", "techniques": ["T1486"]}
+{"id": "attack-public-app", "kind": "search", "question": "An attacker breaks in by exploiting a bug in our internet-facing web server. Which ATT&CK technique ID is that?", "techniques": ["T1190"]}
+{"id": "attack-phishing", "kind": "search", "question": "Which ATT&CK technique ID covers sending emails with malicious links or attachments to gain access?", "techniques": ["T1566"]}
+{"id": "attack-cred-dump", "kind": "search", "question": "Which ATT&CK technique ID covers reading password hashes out of LSASS memory or the SAM database?", "techniques": ["T1003"]}
+{"id": "attack-brute-force", "kind": "search", "question": "Which ATT&CK technique ID covers trying many passwords against accounts until one works?", "techniques": ["T1110"]}

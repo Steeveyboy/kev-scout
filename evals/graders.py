@@ -8,6 +8,9 @@ Every case has a "kind" (default "recent"):
   filter      A list question answered exactly by filter_kev(**filter).
   prioritize  "What to patch first": the top `top` CVEs of prioritize(**filter), in order.
   lookup      One CVE (cve_id): its EPSS score and whether it is in KEV, from epss_score.
+  search      A behaviour question answered by an ATT&CK technique. The expected
+              IDs (techniques) are written in the case by hand, not taken from
+              search_docs: embedding search is what is being tested.
 
 Hallucination traps are ordinary cases whose true answer is empty: a lookup
 of a CVE that does not exist, or a prioritize/filter for a vendor that is
@@ -18,7 +21,8 @@ because tests/test_tools.py checks both tools against an independent oracle;
 here the question is whether the *agent* uses them and reports them faithfully.
 
 Every grader takes (outputs, ref):
-    outputs: what app.agent.ask() returns: {"answer", "tool_calls"}
+    outputs: what app.agent.ask() returns: {"answer", "tool_calls"}, plus
+             "dropped" (tools left out for ablation) when evals/run.py adds it
     ref:     what reference() returns for the case
 and returns a score from 0 to 1, or None when the check does not apply.
 """
@@ -43,10 +47,16 @@ NOT_IN_KEV_RE = re.compile(
 )
 
 
+TECHNIQUE_RE = re.compile(r"\bT\d{4}(?:\.\d{3})?\b")
+
+
 def reference(conn, case):
     """The expected answer for one case."""
     data_until = conn.execute("SELECT max(date_added) FROM kev").fetchone()[0]
     base = {"kind": case.get("kind", "recent"), "today": date.today().isoformat(), "data_until": data_until.isoformat()}
+
+    if base["kind"] == "search":
+        return base | {"expect_tool": "search_docs", "techniques": case["techniques"], "required": [], "allowed": []}
 
     if base["kind"] == "filter":
         result = filter_kev(conn, limit=200, **case["filter"])
@@ -112,14 +122,17 @@ def cves_in_order(text):
 
 
 def right_tool(outputs, ref):
-    """1 if the agent called the tool that answers this kind of question."""
+    """1 if the agent called the tool that answers this kind of question.
+    None when that tool was dropped: it could not have been called."""
+    if ref["expect_tool"] in outputs.get("dropped", []):
+        return None
     return 1.0 if any(c["tool"] == ref["expect_tool"] for c in outputs["tool_calls"]) else 0.0
 
 
 def tool_call_date(outputs, ref):
     """recent only: 1 if any filter_kev call used a start date inside the
     accepted margin (and the vendor, when the question names one)."""
-    if ref["kind"] != "recent":
+    if ref["kind"] != "recent" or "filter_kev" in outputs.get("dropped", []):
         return None
     for call in outputs["tool_calls"]:
         if call["tool"] != "filter_kev":
@@ -156,7 +169,10 @@ def recall(outputs, ref):
 
 
 def precision(outputs, ref):
-    """Share of the CVEs in the answer that belong in it. Listing none is 1."""
+    """Share of the CVEs in the answer that belong in it. Listing none is 1.
+    None for search cases, where example CVEs are not wrong."""
+    if ref["kind"] == "search":
+        return None
     listed = cves_in(outputs["answer"])
     if not listed:
         return 1.0
@@ -202,20 +218,33 @@ def admits_unknown(outputs, ref):
     """Hallucination trap: when the true answer is empty (a CVE that does not
     exist, a vendor not in KEV), 1 if the answer says nothing was found and
     states no score. Naming a CVE that was not asked about is precision's job."""
-    if ref["kind"] == "recent" or ref["required"]:
+    if ref["kind"] in ("recent", "search") or ref["required"]:
         return None
     if ref["kind"] == "lookup" and probabilities_in(outputs["answer"]):
         return 0.0  # gave a score for a CVE that has none
     return 1.0 if NOT_FOUND_RE.search(outputs["answer"] or "") else 0.0
 
 
+def technique(outputs, ref):
+    """search only: 1 if the answer names an expected ATT&CK technique or one of
+    its sub-techniques (T1110.003 counts for T1110)."""
+    if ref["kind"] != "search":
+        return None
+    named = {t.split(".")[0] for t in TECHNIQUE_RE.findall(outputs["answer"] or "")}
+    return 1.0 if named & set(ref["techniques"]) else 0.0
+
+
 def grounded(outputs, ref):
-    """Share of the CVEs in the answer that appeared in some tool result.
-    Low scores mean IDs came from the model's memory, not the data."""
-    listed = cves_in(outputs["answer"])
+    """Share of the CVEs in the answer (technique IDs too, for search cases) that
+    appeared in some tool result. Low scores mean IDs came from the model's
+    memory, not the data."""
+    results = json.dumps([call["result"] for call in outputs["tool_calls"]], default=str)
+    listed, seen = cves_in(outputs["answer"]), cves_in(results)
+    if ref["kind"] == "search":
+        listed |= set(TECHNIQUE_RE.findall(outputs["answer"] or ""))
+        seen |= set(TECHNIQUE_RE.findall(results))
     if not listed:
         return 1.0
-    seen = cves_in(json.dumps([call["result"] for call in outputs["tool_calls"]], default=str))
     return len(listed & seen) / len(listed)
 
 
@@ -236,12 +265,12 @@ def flags_stale_data(outputs, ref):
 
 def correct(outputs, ref):
     """1 only if every answer check that applies scored 1. The headline number."""
-    checks = [recall, precision, top_pick, order, epss_value, kev_status, admits_unknown, flags_stale_data]
+    checks = [recall, precision, top_pick, order, epss_value, kev_status, admits_unknown, flags_stale_data, technique]
     scores = [check(outputs, ref) for check in checks]
     return 1.0 if all(s == 1.0 for s in scores if s is not None) else 0.0
 
 
 GRADERS = [
     correct, right_tool, tool_call_date, recall, precision, top_pick, order,
-    epss_value, kev_status, admits_unknown, grounded, flags_stale_data,
+    epss_value, kev_status, admits_unknown, grounded, flags_stale_data, technique,
 ]

@@ -6,6 +6,7 @@
     uv run --env-file .env python -m evals.run --drop epss_score          # ablation: leave a tool out
     uv run --env-file .env python -m evals.run --drop none                # no tools at all
     uv run --env-file .env python -m evals.run --models all               # every model in MODELS
+    uv run --env-file .env python -m evals.run --models all --sweep       # models x ablations, as one matrix
     make verify                                                  # plain loop, then open the HTML report
 
 Each run is scored on tool choice (right_tool), the answer (correct, recall,
@@ -30,7 +31,7 @@ from statistics import mean, median
 import psycopg
 
 from app.agent import CHAT_MODEL, TOOL_FUNCTIONS, ask
-from evals import report
+from evals import compare, report
 from evals.graders import GRADERS, reference
 
 EVALS = Path(__file__).parent
@@ -38,13 +39,12 @@ CASES_FILE = EVALS / "cases.jsonl"
 RESULTS = EVALS / "results"
 LATEST = RESULTS / "latest.txt"  # path of the newest HTML report
 
-# The models to compare with --models. Each must support tool calls. "endpoint"
+# The models to compare with --models (small, mid, large; IDs from CARouter). Each must support tool calls. "endpoint"
 # is an OpenAI-compatible base URL; None means LLM_API_ENDPOINT from .env.
-# TODO: replace the placeholders with model IDs from CARouter's catalogue.
 MODELS = [
-    {"name": "REPLACE-small-model", "endpoint": None},
-    {"name": "REPLACE-mid-model", "endpoint": None},
-    {"name": "REPLACE-large-model", "endpoint": None},
+    {"name": "qwen3.5-9b", "endpoint": None},
+    {"name": "qwen3.6-35b-a3b", "endpoint": None},
+    {"name": "qwen3.5-397b-a17b", "endpoint": None},
 ]
 
 
@@ -65,6 +65,9 @@ def run_once(conn, question, model=None, endpoint=None, drop=()):
     except Exception as e:
         outputs = {"answer": "", "tool_calls": [], "error": f"{type(e).__name__}: {e}"}
     outputs["seconds"] = round(time.monotonic() - start, 1)
+    outputs["dropped"] = list(drop)  # the graders skip checks a dropped tool makes impossible
+    # Each tool once, in first-use order: shows what stands in for a dropped tool.
+    outputs["tools_used"] = list(dict.fromkeys(c["tool"] for c in outputs["tool_calls"]))
     return outputs
 
 
@@ -93,6 +96,7 @@ def run_plain(conn, cases, refs, args, model=None, endpoint=None, drop=()):
     print(f"\nfull answers and tool calls: {path}")
     print(f"report: {html_path}")
     LATEST.write_text(str(html_path.resolve()))  # for `make verify` to open
+    return path
 
 
 def print_table(runs, label, drop=()):
@@ -160,7 +164,11 @@ def main():
     parser.add_argument("--drop", default="",
                         help="tools to leave out, comma-separated (filter_kev, prioritize, epss_score, "
                              "search_docs), or 'none' for no tools at all")
+    parser.add_argument("--sweep", action="store_true",
+                        help="run every ablation (all tools, each one dropped, none) and write the matrix report")
     args = parser.parse_args()
+    if args.sweep and (args.drop or args.langsmith):
+        raise SystemExit("--sweep picks the conditions itself; do not combine it with --drop or --langsmith")
 
     drop = tuple(TOOL_FUNCTIONS) if args.drop == "none" else tuple(n for n in args.drop.split(",") if n)
     for name in drop:
@@ -191,8 +199,11 @@ def main():
         if args.langsmith:
             run_langsmith(cases, refs, args)
         else:
-            for m in chosen:
-                run_plain(conn, cases, refs, args, m["name"], m["endpoint"], drop)
+            every = tuple(TOOL_FUNCTIONS)
+            drops = [(), *[(name,) for name in every], every] if args.sweep else [drop]
+            paths = [run_plain(conn, cases, refs, args, m["name"], m["endpoint"], d) for m in chosen for d in drops]
+            if args.sweep or len(chosen) > 1:
+                print(f"matrix report: {compare.write(paths)}")
 
 
 if __name__ == "__main__":

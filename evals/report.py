@@ -51,7 +51,7 @@ SCORE_LABELS = {
     "correct": "correct", "right_tool": "right tool", "tool_call_date": "date arg", "recall": "recall",
     "precision": "precision", "top_pick": "top pick", "order": "order", "epss_value": "EPSS value",
     "kev_status": "in KEV?", "admits_unknown": "admits unknown", "grounded": "grounded",
-    "flags_stale_data": "flags stale",
+    "flags_stale_data": "flags stale", "technique": "technique",
 }
 
 
@@ -87,6 +87,8 @@ def expectation(ref):
         return f"EPSS {ref['epss']:.3f}, {'in' if ref['in_kev'] else 'not in'} KEV"
     if ref.get("kind") in ("filter", "prioritize") and not ref.get("required"):
         return "<b>trap</b>: nothing matches; the answer should say so and name no CVEs"
+    if ref.get("kind") == "search":
+        return f"ATT&amp;CK technique {esc(', '.join(ref['techniques']))}"
     n = len(ref.get("required", []))
     return f"{n} CVEs expected{' in this order' if ref.get('kind') == 'prioritize' else ''}"
 
@@ -96,9 +98,30 @@ def mean_of(runs, name):
     return f"{mean(values):.2f}" if values else "—"
 
 
-def render(model, runs):
+def run_card(r, title, slowest):
+    """One agent run: scores, tool calls, CVE chips and the answer. slowest sets the time bar's scale."""
     from evals.graders import cves_in  # local import: keeps `python -m evals.report` light
 
+    out = r["outputs"]
+    pills = "".join(score_pill(n, v) for n, v in r["scores"].items())
+    calls = "".join(f'<li class="mono">{esc(c["tool"])}({esc(json.dumps(c["arguments"]))})</li>'
+                    for c in out["tool_calls"]) or '<li class="muted">no tool calls</li>'
+    secs = out.get("seconds", 0)
+    tokens = f' · {out["tokens"]:,} tokens' if out.get("tokens") else ""
+    error = f'<p class="s-bad score">error: {esc(out["error"])}</p>' if out.get("error") else ""
+    return (
+        f'<div class="run {"" if r["scores"]["correct"] == 1 else "failed"}">'
+        f'<div class="time"><h3>{esc(title)}</h3>'
+        f'<span class="bar" style="width:{max(4, 140 * secs / slowest):.0f}px"></span>'
+        f'<span class="muted">{secs}s{tokens}</span></div>'
+        f'<div class="scores">{pills}</div>{error}'
+        f'<ol class="calls">{calls}</ol>'
+        f'{cve_chips(cves_in(out["answer"]), r["ref"])}'
+        f'<details><summary>answer</summary><pre>{esc(out["answer"])}</pre></details></div>'
+    )
+
+
+def render(model, runs):
     by_case = {}
     for r in runs:
         by_case.setdefault(r["case"], []).append(r)
@@ -127,24 +150,7 @@ def render(model, runs):
     sections = []
     for case_id, case_runs in by_case.items():
         ref = case_runs[0]["ref"]
-        cards = []
-        for r in case_runs:
-            out = r["outputs"]
-            pills = "".join(score_pill(n, v) for n, v in r["scores"].items())
-            calls = "".join(f'<li class="mono">{esc(c["tool"])}({esc(json.dumps(c["arguments"]))})</li>'
-                            for c in out["tool_calls"]) or '<li class="muted">no tool calls</li>'
-            secs = out.get("seconds", 0)
-            error = f'<p class="s-bad score">error: {esc(out["error"])}</p>' if out.get("error") else ""
-            cards.append(
-                f'<div class="run {"" if r["scores"]["correct"] == 1 else "failed"}">'
-                f'<div class="time"><h3>Run {r["repeat"] + 1}</h3>'
-                f'<span class="bar" style="width:{max(4, 140 * secs / slowest):.0f}px"></span>'
-                f'<span class="muted">{secs}s</span></div>'
-                f'<div class="scores">{pills}</div>{error}'
-                f'<ol class="calls">{calls}</ol>'
-                f'{cve_chips(cves_in(out["answer"]), ref)}'
-                f'<details><summary>answer</summary><pre>{esc(out["answer"])}</pre></details></div>'
-            )
+        cards = [run_card(r, f"Run {r['repeat'] + 1}", slowest) for r in case_runs]
         question = case_runs[0].get("question", "")
         sections.append(
             f'<section class="case" id="{esc(case_id)}"><h2>{esc(case_id)}</h2>'
