@@ -74,7 +74,7 @@ To deploy to Google Cloud (GKE Autopilot, chat through an external OpenAI-compat
 - [ ] CI/CD on GitHub Actions with keyless auth to GCP
 - [ ] Air-gapped profile: install bundle, images by digest, default-deny NetworkPolicy
 - [x] Same chart on GKE Autopilot (chat and embeddings through an external OpenAI-compatible API, not in-cluster Ollama)
-- [ ] Evaluation suite, including indirect prompt-injection tests (in progress: tool choice, ranking, grounding and hallucination traps done; prompt injection not started)
+- [ ] Evaluation suite, including indirect prompt-injection tests (in progress: tool choice, ranking, grounding and hallucination traps done; prompt-injection suite built, first run pending)
 
 ## Limitations
  
