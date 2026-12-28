@@ -42,3 +42,15 @@ def test_newest_file_wins_and_errors_are_not_scored(tmp_path):
     runs = compare.load([new, old])[("m", "all tools", "a")]
     summary = compare.summarize(runs)
     assert (summary["errors"], summary["runs"], summary["correct"]) == (1, 0, None)
+
+
+def test_other_suites_files_are_skipped(tmp_path):
+    # evals/run_analyst.py writes to the same folder: its runs also have a "correct"
+    # score, but their outputs hold "text", not "answer", which once crashed the report.
+    agent = result_file(tmp_path / "20261210-010000-m.json", 1.0)
+    analyst = tmp_path / "20261210-020000-analyst-m.json"
+    analyst.write_text(json.dumps({"model": "m", "suite": "analyst", "runs": [
+        {"case": "split-day", "date": "2026-06-15", "repeat": 0, "ref": {}, "scores": {"correct": 0.0},
+         "outputs": {"text": "note", "check": {"ok": True}, "tool_calls": [], "seconds": 1}}]}))
+    assert list(compare.load([agent, analyst])) == [("m", "all tools", "a")]
+    assert compare.write([agent, analyst], out=tmp_path / "compare.html").exists()
