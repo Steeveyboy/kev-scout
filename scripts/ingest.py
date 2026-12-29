@@ -34,13 +34,22 @@ the daily load (about 3 minutes for a year; replaces the index tables whole):
 
     uv run --env-file .env scripts/ingest.py --index
 
+Load the NVD CVE feeds in data/raw/nvd/ into cve and cve_cpe (the CVE <-> CPE pivot).
+One transaction per file; files already loaded (same sha256) are skipped, and each
+file is checked against its .meta first. Never uses the network:
+
+    ./scripts/fetch-data.sh                     # yearly files the first time, then modified + recent
+    uv run --env-file .env scripts/ingest.py --nvd
+
 Before changing this file, read the rules in .github/ingestion-plan.md
 ("Rules for changing ingest and embed").
 """
 
 import argparse
 import csv
+import datetime
 import gzip
+import hashlib
 import json
 import math
 import os
@@ -60,6 +69,7 @@ KEV_FILE = RAW / "kev" / "known_exploited_vulnerabilities.json"
 EPSS_FILE = RAW / "epss" / "epss_scores-current.csv.gz"
 EPSS_HISTORY_DIR = RAW / "epss" / "history"  # epss_scores-YYYY-MM-DD.csv.gz, from fetch-data.sh
 ATTACK_FILE = RAW / "mitre" / "enterprise-attack.json"
+NVD_DIR = RAW / "nvd"  # nvdcve-2.0-<year|modified|recent>.json.gz and .meta, from fetch-data.sh
 
 SCHEMA = """
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -261,6 +271,62 @@ CREATE INDEX IF NOT EXISTS kev_seen_first_run_idx ON kev_seen (first_run);
 ALTER TABLE ingest_runs ADD COLUMN IF NOT EXISTS delistings_skipped boolean NOT NULL DEFAULT false;
 """
 SCHEMA += CHANGES_SCHEMA
+
+# NVD CVEs and their CPEs, loaded by --nvd (make nvd). Part of SCHEMA; kept as its own
+# string so the tests can create just these tables in a scratch schema.
+NVD_SCHEMA = """
+-- One row per CVE in the NVD feeds (all of them, ~454k). A feed only replaces a row
+-- whose last_modified is older, so the order files are loaded in does not matter.
+CREATE TABLE IF NOT EXISTS cve (
+    cve_id         text PRIMARY KEY,
+    published      timestamptz NOT NULL,
+    last_modified  timestamptz NOT NULL,
+    vuln_status    text NOT NULL,        -- Analyzed, Modified, Deferred, Awaiting Analysis, Rejected, ...
+    description    text,                 -- English
+    cvss_v3        real,                 -- v3.1, else v3.0
+    cvss_v40       real,
+    cvss_v2        real,
+    cvss_source    text,                 -- who scored the first of cvss_v3, cvss_v40, cvss_v2 that is set
+    cwes           text[] NOT NULL DEFAULT '{}',
+    first_seen     timestamptz NOT NULL DEFAULT now(),  -- the ingest that first loaded it
+    cpe_first_seen timestamptz           -- the ingest that first saw a vulnerable CPE for it
+);
+
+-- The CPEs of each CVE. source 'nvd': NVD's analysed configurations. 'cna' and 'adp'
+-- (CISA's Vulnrichment): the CPEs in the record's affected blocks, loaded only when NVD
+-- has no configurations for the CVE, so a CPE is never counted from two sources.
+-- A CVE's rows are replaced whole whenever its cve row is.
+CREATE TABLE IF NOT EXISTS cve_cpe (
+    cve_id     text NOT NULL,
+    source     text NOT NULL CHECK (source IN ('nvd', 'cna', 'adp')),
+    cfg        smallint NOT NULL,        -- position in the record: configuration (or affected entry),
+    node       smallint NOT NULL,        -- node (or affectedData item),
+    seq        integer NOT NULL,         -- match (or cpe); together they rebuild the AND/OR logic
+    criteria   text NOT NULL,            -- the CPE as NVD gives it (2.3, or a 2.2 URI from some CNAs)
+    part       text,                     -- a application, o operating system, h hardware
+    vendor     text,                     -- as written in the CPE, backslash escapes kept
+    product    text,
+    version    text,                     -- '*' when a range below applies
+    vulnerable boolean NOT NULL,         -- false: a platform it runs on, not the vulnerable thing
+    version_start_incl text,             -- NVD's range, stored for later version matching
+    version_start_excl text,
+    version_end_incl   text,
+    version_end_excl   text,
+    PRIMARY KEY (cve_id, source, cfg, node, seq)
+);
+CREATE INDEX IF NOT EXISTS cve_cpe_product_idx ON cve_cpe (vendor, product) WHERE vulnerable;
+
+-- One row per feed file loaded. A file whose sha256 matches its row is skipped.
+CREATE TABLE IF NOT EXISTS nvd_files (
+    name           text PRIMARY KEY,     -- nvdcve-2.0-2026.json.gz, nvdcve-2.0-modified.json.gz, ...
+    sha256         text NOT NULL,        -- of the uncompressed JSON, from the .meta file
+    feed_timestamp timestamptz NOT NULL, -- lastModifiedDate in the .meta file
+    cves           integer NOT NULL,     -- CVEs in the file
+    cves_changed   integer NOT NULL,     -- of those, inserted or newer than what was stored
+    loaded_at      timestamptz NOT NULL DEFAULT now()
+);
+"""
+SCHEMA += NVD_SCHEMA
 
 
 def load_kev(cur, path=KEV_FILE):
@@ -521,6 +587,324 @@ def load_attack(cur):
         "INSERT INTO attack_techniques VALUES (%s, %s, %s, %s, %s, %s, %s, %s)", rows
     )
     return len(rows)
+
+
+CISA_ADP = "134c704f-9b21-4f2e-91b3-4a467353bcc0"  # CISA's ADP ("Vulnrichment") in affected[].source
+NVD_DELTA_DAYS = 8  # the modified feed holds the last 8 days of changes
+
+
+def iter_nvd(f, chunk_size=1 << 20):
+    """Yield each item of an NVD 2.0 feed's vulnerabilities[] from text file `f`, one at a time.
+
+    The 2026 file is 705 MB of JSON; json.load would need several GB, and the ingest
+    pod has 1 Gi. This reads `chunk_size` characters at a time and decodes one item at
+    a time, so memory stays at a few chunks whatever the file size.
+    """
+    dec = json.JSONDecoder()
+    buf = ""
+    while (key := buf.find('"vulnerabilities"')) < 0 or (start := buf.find("[", key)) < 0:
+        data = f.read(chunk_size)
+        if not data:
+            raise ValueError("not an NVD 2.0 CVE feed: no vulnerabilities array")
+        buf += data
+    buf, pos = buf[start + 1:], 0
+    while True:
+        while pos < len(buf) and buf[pos] in " \t\r\n,":
+            pos += 1
+        if pos < len(buf) and buf[pos] == "]":
+            return
+        try:
+            if pos == len(buf):
+                raise json.JSONDecodeError("end of buffer", buf, pos)
+            item, pos = dec.raw_decode(buf, pos)
+        except json.JSONDecodeError:
+            data = f.read(chunk_size)  # the item runs past the buffer: read on and try again
+            if not data:
+                raise ValueError("truncated NVD feed: the vulnerabilities array never ends") from None
+            buf, pos = buf[pos:] + data, 0
+            continue
+        yield item
+
+
+def read_nvd_meta(path):
+    """The .meta file beside a feed (nvdcve-2.0-2026.json.gz -> nvdcve-2.0-2026.meta) as a dict:
+    lastModifiedDate, size, zipSize, gzSize, sha256 (of the uncompressed JSON, lowercased here)."""
+    meta_path = path.with_name(path.name.removesuffix(".json.gz") + ".meta")
+    if not meta_path.exists():
+        raise ValueError(f"no {meta_path.name} beside it, so it cannot be verified (fetch-data.sh saves both)")
+    meta = dict(line.strip().split(":", 1) for line in meta_path.read_text().splitlines() if ":" in line)
+    meta["sha256"] = meta["sha256"].lower()
+    return meta
+
+
+def gunzip_sha256(path):
+    """sha256 of the uncompressed file: what NVD's .meta lists."""
+    h = hashlib.sha256()
+    with gzip.open(path, "rb") as f:
+        while data := f.read(1 << 20):
+            h.update(data)
+    return h.hexdigest()
+
+
+def cpe_fields(cpe):
+    """(part, vendor, product, version) of a CPE, or Nones if it is not one.
+
+    Takes the CPE 2.3 form (cpe:2.3:a:vendor:product:version:...), where a ':' inside a
+    field is escaped as '\\:', and the older 2.2 URI form (cpe:/a:vendor:product:version)
+    that some CNAs still send. Fields are returned as written, escapes kept, so they match
+    NVD's own CPE strings.
+    """
+    if cpe.startswith("cpe:/"):
+        fields = cpe[5:].split(":")
+    elif cpe.startswith("cpe:2.3:"):
+        rest = cpe[8:]
+        if "\\" not in rest:
+            fields = rest.split(":", 4)
+        else:  # rare: walk it, so an escaped ':' stays inside its field
+            fields, cur, i = [], "", 0
+            while i < len(rest):
+                if rest[i] == "\\" and i + 1 < len(rest):
+                    cur += rest[i:i + 2]
+                    i += 2
+                    continue
+                if rest[i] == ":":
+                    fields.append(cur)
+                    cur = ""
+                else:
+                    cur += rest[i]
+                i += 1
+            fields.append(cur)
+    else:
+        return None, None, None, None
+    fields = (fields + [None] * 4)[:4]
+    return tuple(f or None for f in fields)
+
+
+def utc(ts):
+    """NVD writes times without a zone ('2026-12-17T15:24:42.450'); they are UTC."""
+    return ts + "+00:00" if ts else None
+
+
+def nvd_cvss(metrics):
+    """(cvss_v3, cvss_v40, cvss_v2, source) from a record's metrics. For each version: NVD's
+    own score if it has one, else the one marked Primary, else the first. source is who
+    scored the first of v3, v4.0, v2 that is set (the risk index prefers them in that order)."""
+    def pick(*keys):
+        entries = [m for k in keys for m in metrics.get(k, [])]
+        if not entries:
+            return None, None
+        best = (next((m for m in entries if m.get("source") == "nvd@nist.gov"), None)
+                or next((m for m in entries if m.get("type") == "Primary"), None) or entries[0])
+        return best["cvssData"]["baseScore"], best.get("source")
+
+    v3, v4, v2 = pick("cvssMetricV31", "cvssMetricV30"), pick("cvssMetricV40"), pick("cvssMetricV2")
+    source = next((s for score, s in (v3, v4, v2) if score is not None), None)
+    return v3[0], v4[0], v2[0], source
+
+
+def nvd_cpe_rows(c):
+    """The cve_cpe rows of one NVD record, as dicts: NVD's configurations, or, when it has
+    none, the CPEs listed in the record's affected blocks (CNA and CISA ADP)."""
+    rows = []
+    for ci, cfg in enumerate(c.get("configurations", [])):
+        for ni, node in enumerate(cfg.get("nodes", [])):
+            for si, m in enumerate(node.get("cpeMatch", [])):
+                part, vendor, product, version = cpe_fields(m["criteria"])
+                rows.append({
+                    "source": "nvd", "cfg": ci, "node": ni, "seq": si, "criteria": m["criteria"],
+                    "part": part, "vendor": vendor, "product": product, "version": version,
+                    "vulnerable": m["vulnerable"],
+                    "version_start_incl": m.get("versionStartIncluding"),
+                    "version_start_excl": m.get("versionStartExcluding"),
+                    "version_end_incl": m.get("versionEndIncluding"),
+                    "version_end_excl": m.get("versionEndExcluding"),
+                })
+    if rows:
+        return rows
+    for ai, affected in enumerate(c.get("affected", [])):
+        source = "adp" if affected.get("source") == CISA_ADP else "cna"
+        for di, data in enumerate(affected.get("affectedData", [])):
+            for si, cpe in enumerate(data.get("cpes", [])):
+                part, vendor, product, version = cpe_fields(cpe)
+                # The affected block lists the product the CVE is in; its version ranges use
+                # the CVE record format, not NVD's, and are not stored.
+                rows.append({
+                    "source": source, "cfg": ai, "node": di, "seq": si, "criteria": cpe,
+                    "part": part, "vendor": vendor, "product": product, "version": version,
+                    "vulnerable": True,
+                })
+    return rows
+
+
+def nvd_cve_row(c):
+    """The staging row for one NVD record: the cve columns, has_cpe, and its CPE rows as JSON."""
+    cpes = nvd_cpe_rows(c)
+    v3, v4, v2, cvss_source = nvd_cvss(c.get("metrics", {}))
+    cwes = []
+    for w in c.get("weaknesses", []):
+        for d in w.get("description", []):
+            if d["value"].startswith("CWE-") and d["value"] not in cwes:
+                cwes.append(d["value"])
+    return (
+        c["id"], utc(c["published"]), utc(c["lastModified"]), c.get("vulnStatus", ""),
+        next((d["value"] for d in c.get("descriptions", []) if d["lang"] == "en"), None),
+        v3, v4, v2, cvss_source, cwes,
+        any(r["vulnerable"] for r in cpes), json.dumps(cpes),
+    )
+
+
+NVD_STAGE = """
+DROP TABLE IF EXISTS pg_temp.nvd_stage;
+CREATE TEMP TABLE nvd_stage (
+    cve_id text, published timestamptz, last_modified timestamptz, vuln_status text, description text,
+    cvss_v3 real, cvss_v40 real, cvss_v2 real, cvss_source text, cwes text[], has_cpe boolean, cpes jsonb
+) ON COMMIT DROP;
+DROP TABLE IF EXISTS pg_temp.nvd_changed;
+CREATE TEMP TABLE nvd_changed (cve_id text PRIMARY KEY) ON COMMIT DROP;
+"""
+
+# Newest wins: a row is only replaced by a newer last_modified, so loading an old yearly
+# file after the modified feed changes nothing. RETURNING lists the rows inserted or updated.
+NVD_UPSERT = """
+WITH changed AS (
+    INSERT INTO cve (cve_id, published, last_modified, vuln_status, description,
+                     cvss_v3, cvss_v40, cvss_v2, cvss_source, cwes, cpe_first_seen)
+    SELECT cve_id, published, last_modified, vuln_status, description,
+           cvss_v3, cvss_v40, cvss_v2, cvss_source, cwes, CASE WHEN has_cpe THEN now() END
+    FROM nvd_stage
+    ON CONFLICT (cve_id) DO UPDATE SET
+        published = EXCLUDED.published, last_modified = EXCLUDED.last_modified,
+        vuln_status = EXCLUDED.vuln_status, description = EXCLUDED.description,
+        cvss_v3 = EXCLUDED.cvss_v3, cvss_v40 = EXCLUDED.cvss_v40, cvss_v2 = EXCLUDED.cvss_v2,
+        cvss_source = EXCLUDED.cvss_source, cwes = EXCLUDED.cwes,
+        cpe_first_seen = coalesce(cve.cpe_first_seen, EXCLUDED.cpe_first_seen)
+    WHERE cve.last_modified < EXCLUDED.last_modified
+    RETURNING cve_id
+)
+INSERT INTO nvd_changed SELECT cve_id FROM changed
+"""
+
+NVD_CPE_INSERT = """
+INSERT INTO cve_cpe
+SELECT s.cve_id, r.source, r.cfg, r.node, r.seq, r.criteria, r.part, r.vendor, r.product, r.version,
+       r.vulnerable, r.version_start_incl, r.version_start_excl, r.version_end_incl, r.version_end_excl
+FROM nvd_stage s
+JOIN nvd_changed USING (cve_id)
+CROSS JOIN LATERAL jsonb_to_recordset(s.cpes) AS r(
+    source text, cfg smallint, node smallint, seq integer, criteria text, part text, vendor text,
+    product text, version text, vulnerable boolean, version_start_incl text, version_start_excl text,
+    version_end_incl text, version_end_excl text)
+"""
+
+
+def load_nvd_file(conn, path):
+    """Load one NVD 2.0 CVE feed (path to the .json.gz; its .meta must be beside it) in one
+    transaction. Returns (cves in the file, cves inserted or updated, cpe rows written), or
+    None if the file was skipped because this exact file (same sha256) is already loaded.
+    Raises ValueError if the file does not match its .meta: nothing of it is loaded.
+    """
+    path = Path(path)
+    meta = read_nvd_meta(path)
+    stored = conn.execute("SELECT sha256 FROM nvd_files WHERE name = %s", (path.name,)).fetchone()
+    if stored and stored[0] == meta["sha256"]:
+        return None
+    got = gunzip_sha256(path)
+    if got != meta["sha256"]:
+        raise ValueError(f"sha256 {got} does not match its .meta ({meta['sha256']}): damaged or a different file")
+
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute(NVD_STAGE)
+        cves = 0
+        with gzip.open(path, "rt", encoding="utf-8") as f, cur.copy(
+            "COPY nvd_stage (cve_id, published, last_modified, vuln_status, description, cvss_v3, cvss_v40,"
+            " cvss_v2, cvss_source, cwes, has_cpe, cpes) FROM STDIN"
+        ) as copy:
+            for item in iter_nvd(f):
+                copy.write_row(nvd_cve_row(item["cve"]))
+                cves += 1
+        cur.execute(NVD_UPSERT)
+        changed = cur.execute("SELECT count(*) FROM nvd_changed").fetchone()[0]
+        cur.execute("DELETE FROM cve_cpe c USING nvd_changed x WHERE c.cve_id = x.cve_id")
+        cur.execute(NVD_CPE_INSERT)
+        cpe_rows = cur.rowcount
+        cur.execute(
+            """
+            INSERT INTO nvd_files (name, sha256, feed_timestamp, cves, cves_changed) VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (name) DO UPDATE SET sha256 = EXCLUDED.sha256, feed_timestamp = EXCLUDED.feed_timestamp,
+                cves = EXCLUDED.cves, cves_changed = EXCLUDED.cves_changed, loaded_at = now()
+            """,
+            (path.name, meta["sha256"], meta["lastModifiedDate"], cves, changed),
+        )
+    return cves, changed, cpe_rows
+
+
+def nvd_feed(path):
+    """Which feed a file is: '2026', 'modified', 'recent', or None for any other file."""
+    name = Path(path).name
+    if not (name.startswith("nvdcve-2.0-") and name.endswith(".json.gz")):
+        return None
+    feed = name.removeprefix("nvdcve-2.0-").removesuffix(".json.gz")
+    return feed if feed.isdigit() or feed in ("modified", "recent") else None
+
+
+def nvd_feed_order(path):
+    """Yearly files oldest first, then modified, then recent. The newest-wins upsert makes
+    the order irrelevant to the result; this order just does the least rewriting."""
+    feed = nvd_feed(path)
+    return (0, int(feed)) if feed.isdigit() else (1, ["modified", "recent"].index(feed))
+
+
+def load_nvd(conn, nvd_dir=NVD_DIR):
+    """--nvd: load every feed in data/raw/nvd/ that is not loaded yet, one transaction per
+    file. A file that fails its check is reported and skipped; the others still load, and
+    the run then exits non-zero. Never uses the network: fetch-data.sh downloads."""
+    files = sorted((p for p in Path(nvd_dir).glob("nvdcve-2.0-*.json.gz") if nvd_feed(p)), key=nvd_feed_order)
+    if not files:
+        print(f"nvd: no feeds in {nvd_dir}, nothing to load (download with ./scripts/fetch-data.sh)")
+        return True
+    # When the modified feed was last loaded, for the gap check below.
+    last_delta = conn.execute(
+        "SELECT feed_timestamp FROM nvd_files WHERE name = 'nvdcve-2.0-modified.json.gz'"
+    ).fetchone()
+    loaded = skipped = 0
+    yearly_loaded = False
+    failed = []
+    for path in files:
+        t = time.monotonic()
+        try:
+            result = load_nvd_file(conn, path)
+        except ValueError as e:
+            failed.append(path.name)
+            print(f"  {path.name}: NOT LOADED: {e}")
+            continue
+        if result is None:
+            skipped += 1
+            continue
+        cves, changed, cpe_rows = result
+        loaded += 1
+        yearly_loaded = yearly_loaded or nvd_feed(path).isdigit()
+        print(f"  {path.name}: {cves:>7} CVEs, {changed:>7} new or updated, {cpe_rows:>8} CPE rows "
+              f"({time.monotonic() - t:.0f}s)")
+
+    # The modified feed only covers the last NVD_DELTA_DAYS days. If the previous one is older
+    # than that, changes in between are missing unless the yearly files were refreshed too.
+    delta = conn.execute(
+        "SELECT feed_timestamp FROM nvd_files WHERE name = 'nvdcve-2.0-modified.json.gz'"
+    ).fetchone()
+    if (last_delta and delta and not yearly_loaded
+            and delta[0] - last_delta[0] > datetime.timedelta(days=NVD_DELTA_DAYS)):
+        print(f"WARNING: the modified feed was last loaded {last_delta[0]:%Y-%m-%d}, more than "
+              f"{NVD_DELTA_DAYS} days before this one ({delta[0]:%Y-%m-%d}): changes in between are "
+              "missing. Fetch the yearly files again (NVD_FULL=1 ./scripts/fetch-data.sh) and re-run.")
+    if loaded:
+        conn.execute("ANALYZE cve")
+        conn.execute("ANALYZE cve_cpe")
+    totals = conn.execute(
+        "SELECT (SELECT count(*) FROM cve), (SELECT count(DISTINCT cve_id) FROM cve_cpe WHERE vulnerable)"
+    ).fetchone()
+    print(f"nvd: {loaded} files loaded, {skipped} unchanged, {len(failed)} failed; "
+          f"now {totals[0]} CVEs, {totals[1]} with a vulnerable CPE")
+    return not failed
 
 
 MOVERS_WINDOWS = (1, 7, 30)  # days; the trends page offers these three
@@ -835,6 +1219,8 @@ def main():
                       help="delete epss_history rows older than --keep-daily days, except Mondays")
     mode.add_argument("--index", action="store_true",
                       help="recompute the cyber risk indexes over every loaded day (run after ingest, like --epss-movers)")
+    mode.add_argument("--nvd", action="store_true",
+                      help="load the NVD CVE feeds in data/raw/nvd/ (cve, cve_cpe) not loaded yet")
     parser.add_argument("--delete-loaded", action="store_true",
                         help="with --epss-backfill: delete each file once its day is in the database")
     parser.add_argument("--keep-daily", type=int, metavar="DAYS",
@@ -854,7 +1240,7 @@ def main():
     if not dsn:
         sys.exit("DATABASE_URL is not set (see .env.example)")
 
-    if args.epss_backfill or args.epss_thin or args.epss_movers or args.index:
+    if args.epss_backfill or args.epss_thin or args.epss_movers or args.index or args.nvd:
         # connect_timeout and lock_timeout: fail with a clear error instead of waiting on a stuck session.
         with psycopg.connect(dsn, autocommit=True, connect_timeout=30, options="-c lock_timeout=60000") as conn:  # each day commits in its own transaction
             # The backend pid matches pg_stat_activity.pid, to see what a stuck run is waiting on.
@@ -869,6 +1255,9 @@ def main():
                 compute_epss_movers(conn)
             elif args.index:
                 compute_indexes(conn)
+            elif args.nvd:
+                if not load_nvd(conn):
+                    sys.exit("nvd: some files failed their check and were not loaded (see above)")
             else:
                 thin_epss_history(conn, keep_daily=args.keep_daily, dry_run=args.dry_run)
         return
