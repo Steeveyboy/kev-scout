@@ -1,6 +1,6 @@
 # Ingestion plan
 
-How KEV, EPSS, and ATT&CK data gets into Postgres for kev-scout.
+How KEV, EPSS, ATT&CK and NVD data gets into Postgres for kev-scout. Where each source comes from, its terms, and who produced each NVD field: [datasources.md](../datasources.md).
 
 ## Flow
 
@@ -15,6 +15,7 @@ Fetch and load are separate so the load step needs no network access, which is w
 | CISA KEV | `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` | `data/raw/kev/known_exploited_vulnerabilities.json` |
 | FIRST EPSS | `https://epss.empiricalsecurity.com/epss_scores-current.csv.gz` | `data/raw/epss/epss_scores-current.csv.gz` |
 | MITRE ATT&CK (Enterprise, STIX 2.1) | `https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json` | `data/raw/mitre/enterprise-attack.json` |
+| NIST NVD CVE feeds (JSON 2.0) | `https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-<YYYY\|modified\|recent>.json.gz` and `.meta` | `data/raw/nvd/nvdcve-2.0-*.json.gz`, `data/raw/nvd/nvdcve-2.0-*.meta` |
 
 ## Running it
 
@@ -35,6 +36,14 @@ make backfill                                       # both steps; EPSS_HISTORY_D
 make backfill EPSS_HISTORY_WEEKS=13                 # one day a week (Mondays) instead of every day
 ```
 
+NVD CVEs and their CPEs (separate step, after the normal ingest):
+
+```bash
+./scripts/fetch-data.sh                             # yearly files if missing (~256 MB), then modified + recent (~7 MB)
+NVD_FULL=1 ./scripts/fetch-data.sh                  # refresh every yearly file that changed
+uv run --env-file .env scripts/ingest.py --nvd      # ~90 s the first time, seconds after; files already loaded are skipped
+```
+
 ## Tables
 
 | Table | Key | Columns |
@@ -47,8 +56,11 @@ make backfill EPSS_HISTORY_WEEKS=13                 # one day a week (Mondays) i
 | `epss_movers` | `(score_date, window_days, direction, rank)` | `cve_id`, `was`, `now`, `change`, `from_date`, `same_model`, `computed_at` |
 | `attack_techniques` | `technique_id` | `name`, `description`, `tactics[]`, `platforms[]`, `is_subtechnique`, `parent_id`, `url` |
 | `documents` | `(source, source_id)` | `content`, `content_hash`, `embedding vector(768)`, `updated_at` |
+| `cve` | `cve_id` | `published`, `last_modified`, `vuln_status`, `description`, `cvss_v3`, `cvss_v40`, `cvss_v2`, `cvss_source`, `cwes[]`, `first_seen`, `cpe_first_seen` |
+| `cve_cpe` | `(cve_id, source, cfg, node, seq)` | `criteria`, `part`, `vendor`, `product`, `version`, `vulnerable`, `version_start_incl`, `version_start_excl`, `version_end_incl`, `version_end_excl` |
+| `nvd_files` | `name` | `sha256`, `feed_timestamp`, `cves`, `cves_changed`, `loaded_at` |
 
-`kev` joins to `epss` and `epss_history` on `cve_id`; `epss_history` joins to `epss_history_days` on `score_date`. `documents.source` is `kev` or `attack`, and `source_id` is the CVE or technique ID. Indexes: `kev (date_added)`, `kev (lower(vendor_project))`, and HNSW cosine on `documents (embedding)`.
+`kev` joins to `epss` and `epss_history` on `cve_id`; `epss_history` joins to `epss_history_days` on `score_date`. `documents.source` is `kev` or `attack`, and `source_id` is the CVE or technique ID. `cve_cpe` joins to `cve`, and through `cve_id` to `kev` and `epss`: pivot on the CVE ID, never on KEV's free-text vendor and product names. `cve_cpe.source` is `nvd`, `cna` or `adp` (who produced the CPE; see [datasources.md](../datasources.md#nvd-provenance)). Indexes: `kev (date_added)`, `kev (lower(vendor_project))`, `cve_cpe (vendor, product) WHERE vulnerable`, and HNSW cosine on `documents (embedding)`.
 
 ## Rules for changing ingest and embed
 
@@ -79,8 +91,14 @@ What a change to `scripts/ingest.py` or `scripts/embed.py` must not break. The r
 - **EPSS uses `COPY`.** It is about 420k rows; KEV and ATT&CK are small enough for plain inserts.
 - **EPSS metadata is kept per row.** `score_date` and `model_version` come from the comment line at the top of the CSV.
 - **Embeddings are upserted, not reloaded.** `content` is the name plus description; its sha256 is stored, and only new or changed rows are sent to Ollama. Each batch commits, so an interrupted run resumes where it stopped. Rows removed from the source are left in `documents`.
+- **NVD is upserted, newest record wins.** Unlike `kev`, `cve` is not replaced: each file updates a CVE only when its `lastModified` is newer than the stored one, so the order files are loaded in does not matter, and an old yearly file loaded after `modified` changes nothing. A CVE's `cve_cpe` rows are replaced whenever its `cve` row is. `first_seen` and `cpe_first_seen` are set once and never changed, for the risk index's as-known series (`.github/risk-index-plan.md`, "revisions").
+- **NVD files are checked twice, then recorded.** `fetch-data.sh` keeps a download only when the sha256 of its uncompressed JSON matches the `.meta`; `ingest.py --nvd` checks again before loading, so a damaged carried-in copy fails. A file that fails is reported and skipped, the rest still load, and the run exits non-zero. Each loaded file gets an `nvd_files` row with its sha256; a file whose sha256 matches its row is skipped without being read.
+- **One transaction per NVD file, read as a stream.** The 2026 file is 705 MB of JSON and the ingest pod has 1 Gi, so `iter_nvd` decodes one record at a time (peak ~66 MB for the full load). Records go to a temporary table by `COPY`, with each CVE's CPE rows as one JSON value, and are expanded into `cve_cpe` in SQL.
+- **CPEs: NVD's first, the CNA's only as a fallback.** A CVE's CPEs come from NVD's `configurations` when it has any. Otherwise they come from the `cpes` in the record's `affected` blocks (CNA or CISA ADP), so nothing is counted from two sources. Platform rows (`vulnerable = false`) are kept; product queries filter on `vulnerable`. Version ranges are stored but not used yet: v1 pivots on vendor and product only.
+- **The NVD delta window is 8 days.** Daily fetches take `modified` and `recent` only. If the `modified` feed being loaded is more than 8 days newer than the last one loaded and no yearly file came with it, `--nvd` warns that changes are missing; fetch with `NVD_FULL=1`.
 - **ATT&CK is techniques only.** Only `attack-pattern` objects are loaded; revoked and deprecated ones are skipped. Groups, software, and mitigations are not loaded.
 
 ## Not built yet
 
+- **NVD in Kubernetes and Compose.** `--nvd` runs locally (`ingest.py --nvd`) but is not in the `ingest` CronJob, `compose.yaml` or the Makefile yet. The chart needs the NVD downloads in its fetch step (yearly files once, then `modified` and `recent`), a Postgres volume bigger than 1 Gi (`cve_cpe` is ~780 MB and `cve` ~245 MB), and `--nvd` after the main ingest.
 - **EPSS backfill in Kubernetes.** Ingest runs as the `ingest` service in `compose.yaml` and as the daily `ingest` CronJob in the Helm chart, but the backfill is not wired into the chart, and the Postgres volume (1 Gi) is too small for much history.

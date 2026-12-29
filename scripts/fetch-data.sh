@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Download the current KEV, EPSS, and ATT&CK snapshots into data/raw/.
+# Download the current KEV, EPSS, ATT&CK and NVD CVE snapshots into data/raw/.
 #
 # Optional EPSS history (off by default): also download past daily EPSS files
 # into data/raw/epss/history/ (~2.8 MB each). Pick one:
@@ -11,6 +11,17 @@
 # to the next. It always samples Mondays, so runs on different days pick the
 # same dates and never mix spacings. Dates are UTC. Files already downloaded
 # are skipped. Load them with `ingest.py --epss-backfill`.
+#
+# NVD CVE feeds (CVEs and their CPEs) go into data/raw/nvd/, each with NVD's .meta
+# file beside it. Load them with `ingest.py --nvd`.
+#
+#   ./scripts/fetch-data.sh              # modified + recent (~7 MB); the yearly files only if missing (~261 MB)
+#   NVD_FULL=1 ./scripts/fetch-data.sh   # also refresh every yearly file that changed
+#   NVD=0 ./scripts/fetch-data.sh        # no NVD at all
+#
+# The modified feed holds only the last 8 days of changes, so an air-gapped copy that
+# is updated less often than that needs NVD_FULL=1 (ingest.py --nvd warns when it is).
+# Every file is checked against the sha256 in its .meta before it is kept.
 set -euo pipefail
 
 EPSS_HISTORY_DAYS="${EPSS_HISTORY_DAYS:-0}"
@@ -72,4 +83,47 @@ if [ "${#history_dates[@]}" -gt 0 ]; then
     done
     echo "EPSS history: $got downloaded, $had already here, $missing not available"
     du -sh data/raw/epss/history
+fi
+
+# One NVD feed ($1: a year, modified or recent): its .meta, then the file if the .meta
+# changed. The .meta's sha256 is of the uncompressed JSON. NVD rewrites modified every
+# two hours, so a mismatch is retried once with a fresh .meta before giving up.
+nvd_fetch() {
+    local url="https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-$1"
+    local out="data/raw/nvd/nvdcve-2.0-$1"
+    local want got
+    for attempt in 1 2; do
+        curl -fsSL -A "kev-scout-fetch" -o "$out.meta.part" "$url.meta"
+        if [ -s "$out.json.gz" ] && [ -s "$out.meta" ] && cmp -s "$out.meta" "$out.meta.part"; then
+            rm -f "$out.meta.part"
+            echo "  $1: unchanged"
+            return 0
+        fi
+        want=$(sed -n 's/^sha256://p' "$out.meta.part" | tr -d '\r' | tr 'A-F' 'a-f')
+        curl -fsSL -A "kev-scout-fetch" -o "$out.json.gz.part" "$url.json.gz"
+        got=$(gunzip -c "$out.json.gz.part" | sha256sum | cut -d' ' -f1) || got=""
+        if [ -n "$want" ] && [ "$got" = "$want" ]; then
+            mv "$out.json.gz.part" "$out.json.gz"
+            mv "$out.meta.part" "$out.meta"
+            echo "  $1: downloaded, sha256 OK"
+            return 0
+        fi
+        echo "  $1: sha256 does not match its .meta (attempt $attempt)"
+    done
+    rm -f "$out.json.gz.part" "$out.meta.part"
+    echo "  $1: not saved, sha256 still does not match" >&2
+    return 1
+}
+
+if [ "${NVD:-1}" != 0 ]; then
+    mkdir -p data/raw/nvd
+    echo "fetching NVD CVE feeds"
+    for year in $(seq 2002 "$(date -u +%Y)"); do
+        if [ "${NVD_FULL:-0}" = 1 ] || [ ! -s "data/raw/nvd/nvdcve-2.0-$year.json.gz" ]; then
+            nvd_fetch "$year"
+        fi
+    done
+    nvd_fetch modified
+    nvd_fetch recent
+    du -sh data/raw/nvd
 fi

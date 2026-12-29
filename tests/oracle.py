@@ -6,6 +6,7 @@ what we think it means. A property check ("every row returned is due before
 X") cannot see rows the query wrongly left out; this can.
 """
 
+import re
 from datetime import date
 
 
@@ -197,3 +198,33 @@ def expected_kev_join_days(days, kev_added, scores, halt_days):
             if c not in joined and added <= d and c in scores[d]:
                 joined[c] = d
     return joined
+
+
+# NVD CVE -> CPE (ingest.py --nvd). Worked out from the raw feed records with a regex
+# split, not ingest's split-and-walk, so the two do not share a parsing bug.
+_CPE23_SEP = re.compile(r"(?<!\\):")  # a ':' not escaped by a backslash
+
+
+def _cpe_product(cpe):
+    """(part, vendor, product) of a CPE 2.3 string or a CPE 2.2 URI."""
+    if cpe.startswith("cpe:/"):
+        f = cpe.split(":")  # ['cpe', '/a', vendor, product, ...]
+        return f[1][1:], f[2], f[3]
+    f = _CPE23_SEP.split(cpe)  # ['cpe', '2.3', part, vendor, product, ...]
+    return f[2], f[3], f[4]
+
+
+def expected_cve_products(records):
+    """{cve_id: {(part, vendor, product), ...}} for each NVD record (an item of a feed's
+    vulnerabilities[]): the CPEs NVD marks vulnerable in its configurations, or, for a
+    record with no configuration CPEs at all, every CPE in its affected blocks."""
+    out = {}
+    for r in records:
+        c = r["cve"]
+        matches = [m for cfg in c.get("configurations", []) for n in cfg["nodes"] for m in n["cpeMatch"]]
+        if matches:
+            cpes = [m["criteria"] for m in matches if m["vulnerable"]]
+        else:
+            cpes = [cpe for a in c.get("affected", []) for d in a["affectedData"] for cpe in d.get("cpes", [])]
+        out[c["id"]] = {_cpe_product(cpe) for cpe in cpes}
+    return out
