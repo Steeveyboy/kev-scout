@@ -20,7 +20,11 @@ from app import ask_api, dashboard, risk_index
 from app.agent import CHAT_MODEL, ask, ask_events
 from app.tools import CVE_PATTERN
 
-pool = ConnectionPool(os.environ.get("DATABASE_URL", ""), min_size=1, max_size=4, open=False)
+# autocommit: the app only reads, and each statement is its own transaction. Without it,
+# a question's first query opens a transaction that stays open through every model call
+# (minutes), holding a lock on kev that makes ingest's TRUNCATE kev hit its lock_timeout.
+pool = ConnectionPool(os.environ.get("DATABASE_URL", ""), min_size=1, max_size=4, open=False,
+                      kwargs={"autocommit": True})
 
 
 @asynccontextmanager

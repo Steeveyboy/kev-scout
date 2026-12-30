@@ -60,14 +60,19 @@ def condition(drop):
 
 
 def load(paths):
-    """{(model, condition, case): [runs]}; a later file replaces an earlier one's cell."""
+    """{(model, condition, case): [runs]}; a later file replaces an earlier one's cell.
+
+    Only evals/run.py's files count. The other suites write to the same folder and
+    mark their files with a "suite" key (run_analyst.py: "analyst", run_injection.py:
+    "injection"); their runs have other outputs and scores, so they are skipped."""
     cells = {}
     for path in sorted(Path(p) for p in paths):  # file names start with the time
         data = json.loads(path.read_text())
+        if data.get("suite"):
+            continue
         found = {}
         for run in data.get("runs", []):
-            if "correct" in run.get("scores", {}):  # skips result files of other suites
-                found.setdefault((data["model"], condition(data.get("drop", [])), run["case"]), []).append(run)
+            found.setdefault((data["model"], condition(data.get("drop", [])), run["case"]), []).append(run)
         cells.update(found)
     return cells
 

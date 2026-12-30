@@ -29,7 +29,7 @@ I do the hands-on work myself, to learn it. Act as a guide.
 | `scripts/ingest.py` | Loads snapshots into Postgres; holds the schema |
 | `scripts/embed.py` | Embeds KEV and ATT&CK text into `documents` |
 | `tests/oracle.py` | Independent plain-Python answer the tools are tested against |
-| `evals/` | Agent evals: `cases.jsonl` (questions), `graders.py`, `run.py`, `report.py`; analyst evals: `analyst_cases.jsonl`, `analyst_graders.py`, `run_analyst.py` |
+| `evals/` | Agent evals: `cases.jsonl` (questions), `graders.py`, `run.py`, `report.py`; analyst evals: `analyst_cases.jsonl`, `analyst_graders.py`, `run_analyst.py`; prompt-injection evals: `injection_cases.jsonl`, `injection.py`, `run_injection.py` |
 | `charts/kev-scout/` | Helm chart; `values-dev.yaml` (minikube), `values-gke.yaml` (GKE) |
 | `compose.yaml` | Whole stack under Docker Compose |
 | `analysis/` | EPSS research notebooks; separate uv group (`uv run --group analysis`) |
